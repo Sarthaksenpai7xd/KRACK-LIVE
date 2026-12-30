@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/krack-core",
+    "crates/krack-win",
+    "crates/krack-media",
+    "crates/krack-runtime",
+    "crates/krack-taskbar-tap",
+    "crates/krack-ui",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+krack-core = { path = "crates/krack-core" }
+krack-win = { path = "crates/krack-win" }
+krack-media = { path = "crates/krack-media" }
+windows = { version = "0.62.2", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.release.package."*"]
+opt-level = 3
+
+[workspace.lints.clippy]
+field_reassign_with_default = "allow"
+needless_range_loop = "allow"

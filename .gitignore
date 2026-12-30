@@ -1,0 +1,13 @@
+/target/
+/dist/
+/video_studio/
+*.obj
+*.pdb
+KRACK-*-Setup.exe
+KRACK-*-Setup.exe.json
+KRACK-*-Setup.rar
+KRACK-*-windows-x64.zip
+KRACK-*-Launch-Promo-*.mp4
+!docs/media/*.mp4
+/linux/target/
+/linux/dist/

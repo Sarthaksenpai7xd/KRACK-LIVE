@@ -1,0 +1,74 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v4.1.2)'
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Resolve and verify release version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Tag '$tag' must match vMAJOR.MINOR.PATCH" }
+          $tagVer = $Matches[1]
+          $cargoToml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Could not read version from Cargo.toml' }
+          $pkgVer = $Matches[1]
+          if ($pkgVer -cne $tagVer) { throw "Tag version $tagVer does not match Cargo.toml version $pkgVer" }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$pkgVer" >> $env:GITHUB_OUTPUT
+      - name: Clippy lint check
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        shell: pwsh
+        run: cargo test --workspace -- --test-threads=4
+      - name: Build static-CRT Release binaries
+        shell: pwsh
+        run: ./tools/krack/build-release.ps1
+      - name: Package, build Setup Wizard & generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          $out = "$env:GITHUB_WORKSPACE/target/release-pkg"
+          ./tools/krack/package-rust.ps1 -BinaryDirectory target/release -Destination "$out/KRACK-$ver" -Version $ver
+          $zip = Join-Path $out "KRACK-$ver-windows-x64.zip"
+          $setup = Join-Path $out "KRACK-$ver-Setup.exe"
+          ./tools/krack/build-setup.ps1 -PackageZip $zip -OutputExe $setup
+          ./tools/krack/check-package.ps1 -PackageZip $zip -SetupExe $setup -ExpectCommit (git rev-parse HEAD).Trim() -ExpectVersion $ver
+          if ($LASTEXITCODE) { throw 'Package integrity check failed' }
+          $sums = Join-Path $out 'SHA256SUMS.txt'
+          @(
+            foreach ($f in @($setup, $zip)) {
+              $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $(Split-Path -Leaf $f)"
+            }
+          ) | Set-Content -LiteralPath $sums -Encoding ASCII
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: KRACK ${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            target/release-pkg/KRACK-${{ steps.ver.outputs.version }}-Setup.exe
+            target/release-pkg/KRACK-${{ steps.ver.outputs.version }}-windows-x64.zip
+            target/release-pkg/SHA256SUMS.txt

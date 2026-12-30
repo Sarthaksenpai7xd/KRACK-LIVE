@@ -1,0 +1,57 @@
+name: Windows CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy lint check
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        shell: pwsh
+        run: cargo test --workspace
+      - name: Build static-CRT Release binaries
+        shell: pwsh
+        run: ./tools/krack/build-release.ps1
+      - name: Package and installer consistency
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Could not read version from Cargo.toml' }
+          $ver = $Matches[1]
+          $out = "$env:GITHUB_WORKSPACE/target/ci-package"
+          ./tools/krack/package-rust.ps1 -BinaryDirectory target/release -Destination "$out/KRACK-$ver" -Version $ver
+          $zip = Join-Path $out "KRACK-$ver-windows-x64.zip"
+          $setup = Join-Path $out "KRACK-$ver-Setup.exe"
+          ./tools/krack/build-setup.ps1 -PackageZip $zip -OutputExe $setup
+          ./tools/krack/check-package.ps1 -PackageZip $zip -SetupExe $setup -ExpectCommit (git rev-parse HEAD).Trim() -ExpectVersion $ver
+          if ($LASTEXITCODE) { throw 'Package integrity check failed' }
+          Write-Host "=== Windows Release SHA-256 Digests ($ver) ==="
+          foreach ($artifact in @($setup, $zip)) {
+            $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$hash  $(Split-Path -Leaf $artifact)"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-package
+          if-no-files-found: warn
+          path: |
+            target/ci-package/*.zip
+            target/ci-package/*.exe
+            target/ci-package/KRACK-*/build-identity.json
