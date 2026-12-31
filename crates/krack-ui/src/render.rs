@@ -9,14 +9,14 @@ use crate::layout::{
     Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_DESKTOP_THEME_BASE,
     BTN_LIB_SHUFFLE, BTN_PNL_STYLE_BASE, BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL,
     BTN_PREF_PROF_ADAPTIVE, BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK,
-    BTN_PREF_THEME_WHITE, BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
-    DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR, DESKTOP_TAB_TOP_BAR_BEHAVIOR,
-    INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP, PAGE_PREFERENCES, PAGE_WALLPAPER,
-    PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
+    BTN_PREF_THEME_WHITE, BTN_TOPBAR_PREVIEW_MODE, BTN_WGT_COLOR_ALL, BTN_WGT_COLOR_DATE,
+    BTN_WGT_COLOR_DAY, BTN_WGT_COLOR_RESET, BTN_WGT_COLOR_TIME, BTN_WGT_CONFIGURE,
+    DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR,
+    DESKTOP_TAB_TOP_BAR_BEHAVIOR, INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP,
+    PAGE_PREFERENCES, PAGE_WALLPAPER, PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
 };
 use krack_core::desktop_theme::DESKTOP_THEMES;
 use krack_core::speed::speed_fraction;
-use krack_core::widgets::WIDGET_ACCENT_PRESETS;
 use krack_win::imaging::Still;
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -51,6 +51,9 @@ pub struct View {
     pub widget_scale_pct: u16,
     pub widget_enabled: bool,
     pub widget_active_surface: String,
+    pub widget_configure: bool,
+    pub widget_is_borderless: bool,
+    pub widget_coords: String,
 
     // Footer Auto-Optimize indicator & inline performance guidance
     pub auto_optimize_wallpapers: bool,
@@ -164,6 +167,9 @@ impl Default for View {
             widget_scale_pct: 100,
             widget_enabled: false,
             widget_active_surface: "clear".into(),
+            widget_configure: false,
+            widget_is_borderless: false,
+            widget_coords: String::new(),
             auto_optimize_wallpapers: true,
             adaptive_mode: "balanced".into(),
             is_high_load_source: false,
@@ -2617,12 +2623,61 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
         let riw = card_w - 2.0 * rpad;
         let rthird = (riw - 12.0) / 3.0;
         eyebrow_pal(c, "ACTIVE ON DESKTOP", Rect::new(rpad, 2.0, riw, 12.0), &pal);
-        whisper_divider_pal(c, rpad, 148.0, rpad + riw, &pal);
-        eyebrow_pal(c, "SURFACE", Rect::new(rpad, 210.0, riw, 12.0), &pal);
-        eyebrow_pal(c, "ACCENT", Rect::new(rpad, 254.0, riw, 12.0), &pal);
-        eyebrow_pal(c, "TEXT INK", Rect::new(rpad, 300.0, rthird, 12.0), &pal);
-        eyebrow_pal(c, "SNAP", Rect::new(rpad + rthird + 6.0, 300.0, rthird, 12.0), &pal);
-        eyebrow_pal(c, "VISIBILITY", Rect::new(rpad + (rthird + 6.0) * 2.0, 300.0, rthird, 12.0), &pal);
+        whisper_divider_pal(c, rpad, 166.0, rpad + riw, &pal);
+        if !v.widget_configure {
+            let card_y = 178.0;
+            let card_h = (panel_h - card_y - 10.0).max(160.0);
+            let card = Rect::new(rpad, card_y, riw, card_h);
+            c.fill(card, pal.raised, 12.0);
+            c.border(card, pal.border, 1.0, 12.0);
+            if let Some(still) = &v.widget_preview {
+                let stage_r = Rect::new(card.x + 10.0, card.y + 10.0, card.w - 20.0, (card.h - 68.0).max(80.0));
+                draw_stage_backdrop(c, stage_r, v.preview.as_ref(), 0.20);
+                let pad_r = Rect::new(stage_r.x + 16.0, stage_r.y + 14.0, stage_r.w - 32.0, stage_r.h - 28.0);
+                c.image_fit(still, pad_r, "fit");
+                c.unclip();
+                c.border(stage_r, pal.border, 1.0, 10.0);
+            }
+            let title = if v.widget_preview_name.is_empty() {
+                "Select a Widget".to_string()
+            } else {
+                format!("{}  ·  {}%", v.widget_preview_name, v.widget_scale_pct)
+            };
+            c.label(
+                &title,
+                Rect::new(card.x + 14.0, card.bottom() - 52.0, card.w - 28.0, 18.0),
+                12.5,
+                pal.text,
+                true,
+                false,
+            );
+            let sub = if !v.widget_coords.is_empty() {
+                format!("{}   ·   Scroll wheel on desktop to scale", v.widget_coords)
+            } else if !v.widget_preview_summary.is_empty() {
+                v.widget_preview_summary.clone()
+            } else {
+                "Select an active widget and click Configure".into()
+            };
+            c.label(
+                &sub,
+                Rect::new(card.x + 14.0, card.bottom() - 30.0, card.w - 28.0, 16.0),
+                9.8,
+                pal.text2,
+                false,
+                false,
+            );
+        } else if v.widget_is_borderless {
+            eyebrow_pal(c, "CLOCK & ELEMENT COLORS (BORDERLESS)", Rect::new(rpad, 222.0, riw, 12.0), &pal);
+            eyebrow_pal(c, "TEXT INK", Rect::new(rpad, 293.0, rthird, 12.0), &pal);
+            eyebrow_pal(c, "SNAP", Rect::new(rpad + rthird + 6.0, 293.0, rthird, 12.0), &pal);
+            eyebrow_pal(c, "VISIBILITY", Rect::new(rpad + (rthird + 6.0) * 2.0, 293.0, rthird, 12.0), &pal);
+        } else {
+            eyebrow_pal(c, "SURFACE", Rect::new(rpad, 222.0, riw, 12.0), &pal);
+            eyebrow_pal(c, "WHOLE TINT COLOR", Rect::new(rpad, 262.0, riw, 12.0), &pal);
+            eyebrow_pal(c, "TEXT INK", Rect::new(rpad, 301.0, rthird, 12.0), &pal);
+            eyebrow_pal(c, "SNAP", Rect::new(rpad + rthird + 6.0, 301.0, rthird, 12.0), &pal);
+            eyebrow_pal(c, "VISIBILITY", Rect::new(rpad + (rthird + 6.0) * 2.0, 301.0, rthird, 12.0), &pal);
+        }
     } else if v.page == PAGE_PREFERENCES {
         let pad = if right { 18.0 } else { 14.0 };
         let iw = card_w - 2.0 * pad;
@@ -2709,6 +2764,8 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (503..=507).contains(&v.id)
         || v.id == 691
         || v.id == 539
+        || v.id == BTN_WGT_CONFIGURE
+        || v.id == BTN_WGT_COLOR_RESET
         || (518..=521).contains(&v.id);
 
     // 1. Left Rail Navigation
@@ -2804,19 +2861,27 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
     }
 
     // 5. Swatches (Custom Glow, Widget Accent)
-    if v.id == crate::layout::BTN_TOPBAR_GLOW_CUSTOM {
+    if v.id == crate::layout::BTN_TOPBAR_GLOW_CUSTOM
+        || matches!(
+            v.id,
+            BTN_WGT_COLOR_ALL | BTN_WGT_COLOR_DAY | BTN_WGT_COLOR_DATE | BTN_WGT_COLOR_TIME
+        )
+    {
         if v.selected {
             draw_selected_state(c, r, &pal, 8.0, v.focus);
         } else {
             c.fill(r, if v.hover { pal.raised } else { pal.bg }, 8.0);
             c.border(r, if v.focus { pal.selected_border } else { pal.border }, 1.0, 8.0);
         }
-        let hex_part = v.label.rsplit('#').next().unwrap_or("E6E6EA").trim();
-        let custom_rgb = u32::from_str_radix(hex_part, 16).unwrap_or(pal.text);
+        let custom_rgb = v
+            .label
+            .rsplit_once('#')
+            .and_then(|(_, hex)| u32::from_str_radix(hex.trim(), 16).ok())
+            .unwrap_or(pal.text);
         c.dot(
-            r.x + 14.0,
+            r.x + 12.0,
             r.y + r.h * 0.5,
-            5.5,
+            5.0,
             if v.enabled { custom_rgb } else { pal.faint },
         );
         let fg = if !v.enabled {
@@ -2828,19 +2893,7 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         } else {
             pal.text2
         };
-        c.label(&v.label, Rect::new(r.x + 22.0, r.y, r.w - 26.0, r.h), 9.4, fg, v.selected, true);
-        return;
-    }
-    if (522..=527).contains(&v.id) {
-        let idx = (v.id - 522) as usize;
-        if v.selected {
-            draw_selected_state(c, r, &pal, 8.0, v.focus);
-        } else if v.hover || v.focus {
-            c.fill(r, pal.raised, 8.0);
-            c.border(r, if v.focus { pal.selected_border } else { pal.border }, 1.0, 8.0);
-        }
-        let swatch = WIDGET_ACCENT_PRESETS.get(idx).map(|x| x.1).unwrap_or(pal.text);
-        c.dot(r.x + r.w / 2.0, r.y + r.h / 2.0, if v.selected { 7.5 } else { 6.5 }, if v.enabled { swatch } else { pal.faint });
+        c.label(&v.label, Rect::new(r.x + 18.0, r.y, r.w - 22.0, r.h), 9.2, fg, v.selected, true);
         return;
     }
 

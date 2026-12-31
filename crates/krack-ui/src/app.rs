@@ -9,7 +9,8 @@ use crate::layout::{
     BTN_TOPBAR_GLOW_CUSTOM,
     BTN_TOPBAR_HOTKEY, BTN_TOPBAR_HOTKEY_CLEAR, BTN_TOPBAR_MOVEPOS_BASE, BTN_TOPBAR_POS_BASE,
     BTN_TOPBAR_PREVIEW_MODE, BTN_TOPBAR_SUBTAB_BEHAVIOR, BTN_TOPBAR_SUBTAB_STYLE,
-    BTN_TOPBAR_TRIGGER_BASE, CHK_EXP_COMPACT_TABS, CHK_EXP_DIVIDERS, CHK_EXP_ENABLED,
+    BTN_TOPBAR_TRIGGER_BASE, BTN_WGT_COLOR_ALL, BTN_WGT_COLOR_DATE, BTN_WGT_COLOR_DAY,
+    BTN_WGT_COLOR_RESET, BTN_WGT_COLOR_TIME, BTN_WGT_CONFIGURE, CHK_EXP_COMPACT_TABS, CHK_EXP_DIVIDERS, CHK_EXP_ENABLED,
     CHK_EXP_SCROLL, CHK_PNL_CC, CHK_PNL_ENABLED, CHK_PNL_HIDE_FOCUS, CHK_PNL_HIDE_PIPS,
     CHK_PNL_HIDE_SCROLL, CHK_PNL_NOTIFS, CHK_PNL_TOASTS, CHK_REPLACE_UNCOMPRESSED,
     CHK_SM_HIDE_HEADERS, CHK_SM_PINNED_CARDS, CHK_TB_TRAY_MENUS, CHK_TOPBAR_FOCUS,
@@ -21,8 +22,8 @@ use crate::layout::{
     LBL_TOPBAR_APPS_TIP, LBL_TOPBAR_DELAY, LBL_TOPBAR_POS_HINT, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP,
     PAGE_PREFERENCES, PREFS_TAB_AUTOMATION, PREFS_TAB_GENERAL, SLD_EXP_BLUR, SLD_EXP_OPACITY,
     SLD_EXP_RADIUS, SLD_PNL_BLUR, SLD_PNL_OPACITY, SLD_PNL_RADIUS, SLD_SM_BLUR,
-    SLD_TOPBAR_DELAY, UPDATE_BUTTON,
-    WGT_ACTIVE_ROW_HEIGHT, WGT_CATALOG_ROW_HEIGHT,
+    SLD_TOPBAR_DELAY, UPDATE_BUTTON, WGT_ACTIVE_ROW_HEIGHT, WGT_CATALOG_ROW_HEIGHT,
+    WGT_VIEW_CONFIG, WGT_VIEW_CONFIG_BORDERLESS, WGT_VIEW_PREVIEW,
 };
 use crate::library::{Library, LIMIT};
 use crate::media_jobs;
@@ -55,8 +56,8 @@ use krack_core::top_bar::{
 };
 use krack_core::web_wallpaper::parse_web_source;
 use krack_core::widgets::{
-    find_catalog, snap_position, WidgetInstance, WidgetPresetStore, WidgetsSettings, MAX_WIDGETS,
-    WIDGET_ACCENT_PRESETS, WIDGET_CATALOG, WIDGET_SNAP_PRESETS, WIDGET_TEXT_MODES,
+    find_catalog, is_borderless_clock_widget, snap_position, WidgetInstance, WidgetPresetStore,
+    WidgetsSettings, MAX_WIDGETS, WIDGET_CATALOG, WIDGET_SNAP_PRESETS, WIDGET_TEXT_MODES,
     WIDGET_VISIBILITY_RULES,
 };
 use krack_core::updates::UpdateInfo;
@@ -396,7 +397,6 @@ const LBL_WGT_SELECTED: i32 = 515;
 const CHK_WGT_LOCK_ONE: i32 = 516;
 const BTN_WGT_SNAP_CENTER: i32 = 517;
 const BTN_WGT_SURF_BASE: i32 = 518; // 518..=521
-const BTN_WGT_ACCENT_BASE: i32 = 522; // 522..=527
 const CMB_WGT_TEXT_MODE: i32 = 528;
 const CMB_WGT_SNAP: i32 = 529;
 const LBL_WGT_SCALE: i32 = 530;
@@ -425,8 +425,15 @@ fn list_row_height(id: i32) -> f32 {
 const WGT_CATEGORIES: &[(&str, &str)] = &[
     ("clocks", "Clocks"),
     ("system", "Stats"),
-    ("github", "GitHub"),
+    ("github", "Feeds"),
 ];
+
+fn fmt_color_btn(prefix: &str, opt_rgb: Option<u32>) -> String {
+    match opt_rgb {
+        Some(rgb) => format!("{prefix} · #{:06X}", rgb & 0x00FF_FFFF),
+        None => format!("{prefix} · Auto"),
+    }
+}
 
 const WGT_UI_SURFACES: &[(&str, &str)] = &[
     ("auto", "Auto"),
@@ -670,6 +677,7 @@ struct App {
     wgt_catalog_view: Vec<usize>,
     wgt_loaded_uid: String,
     wgt_inspect_catalog: bool,
+    wgt_configuring: bool,
     wgt_thumbs: BTreeMap<String, Arc<Still>>,
     wgt_preview_key: String,
     wgt_preview_still: Option<Arc<Still>>,
@@ -1076,6 +1084,7 @@ impl App {
             wgt_catalog_view: Vec::new(),
             wgt_loaded_uid: String::new(),
             wgt_inspect_catalog: true,
+            wgt_configuring: false,
             wgt_thumbs: BTreeMap::new(),
             wgt_preview_key: String::new(),
             wgt_preview_still: None,
@@ -1595,6 +1604,7 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::List, "", LST_WGT_CATALOG),
         (Kind::Button, "+ Add to Desktop", BTN_WGT_ADD),
         (Kind::List, "", LST_WGT_ACTIVE),
+        (Kind::Button, "Configure", BTN_WGT_CONFIGURE),
         (Kind::Button, "Hide", BTN_WGT_TOGGLE_VIS),
         (Kind::Button, "Remove", BTN_WGT_REMOVE),
         (Kind::Button, "Clear All", BTN_WGT_CLEAR_ALL),
@@ -1609,12 +1619,11 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, WGT_UI_SURFACES[1].1, BTN_WGT_SURF_BASE + 1),
         (Kind::Button, WGT_UI_SURFACES[2].1, BTN_WGT_SURF_BASE + 2),
         (Kind::Button, WGT_UI_SURFACES[3].1, BTN_WGT_SURF_BASE + 3),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[0].0, BTN_WGT_ACCENT_BASE),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[1].0, BTN_WGT_ACCENT_BASE + 1),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[2].0, BTN_WGT_ACCENT_BASE + 2),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[3].0, BTN_WGT_ACCENT_BASE + 3),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[4].0, BTN_WGT_ACCENT_BASE + 4),
-        (Kind::Button, WIDGET_ACCENT_PRESETS[5].0, BTN_WGT_ACCENT_BASE + 5),
+        (Kind::Button, "Whole · Auto", BTN_WGT_COLOR_ALL),
+        (Kind::Button, "Day · Auto", BTN_WGT_COLOR_DAY),
+        (Kind::Button, "Date · Auto", BTN_WGT_COLOR_DATE),
+        (Kind::Button, "Time · Auto", BTN_WGT_COLOR_TIME),
+        (Kind::Button, "Auto", BTN_WGT_COLOR_RESET),
         (Kind::Combo, "", CMB_WGT_TEXT_MODE),
         (Kind::Combo, "", CMB_WGT_SNAP),
         (Kind::Label, "Scale · 100%", LBL_WGT_SCALE),
@@ -1998,10 +2007,11 @@ impl App {
             (BTN_WGT_CAT_ALL, "Show all Desktop Widgets"),
             (BTN_WGT_CAT_BASE, "Filter catalog to Clocks widgets"),
             (BTN_WGT_CAT_BASE + 1, "Filter catalog to System Stats widgets"),
-            (BTN_WGT_CAT_BASE + 2, "Filter catalog to GitHub widgets"),
+            (BTN_WGT_CAT_BASE + 2, "Filter catalog to Weather and GitHub feeds"),
             (LST_WGT_CATALOG, "Available Desktop Widgets"),
             (BTN_WGT_ADD, "Add selected widget to desktop"),
             (LST_WGT_ACTIVE, "Active desktop widgets"),
+            (BTN_WGT_CONFIGURE, "Show or hide per-widget customization controls"),
             (BTN_WGT_TOGGLE_VIS, "Show or hide selected active widget"),
             (BTN_WGT_REMOVE, "Remove selected active widget"),
             (BTN_WGT_CLEAR_ALL, "Remove all active widgets"),
@@ -2015,12 +2025,11 @@ impl App {
             (BTN_WGT_SURF_BASE + 1, "Liquid glass surface style"),
             (BTN_WGT_SURF_BASE + 2, "Nothing monochrome dot-matrix surface style"),
             (BTN_WGT_SURF_BASE + 3, "Clear borderless surface style"),
-            (BTN_WGT_ACCENT_BASE, "Ice blue accent swatch"),
-            (BTN_WGT_ACCENT_BASE + 1, "Pure white accent swatch"),
-            (BTN_WGT_ACCENT_BASE + 2, "Crimson red accent swatch"),
-            (BTN_WGT_ACCENT_BASE + 3, "Emerald green accent swatch"),
-            (BTN_WGT_ACCENT_BASE + 4, "Violet accent swatch"),
-            (BTN_WGT_ACCENT_BASE + 5, "Amber gold accent swatch"),
+            (BTN_WGT_COLOR_ALL, "Pick whole-widget foreground color"),
+            (BTN_WGT_COLOR_DAY, "Pick weekday element color"),
+            (BTN_WGT_COLOR_DATE, "Pick date element color"),
+            (BTN_WGT_COLOR_TIME, "Pick time element color"),
+            (BTN_WGT_COLOR_RESET, "Reset custom colors to automatic monochrome"),
             (CMB_WGT_TEXT_MODE, "Widget foreground text ink mode"),
             (CMB_WGT_SNAP, "Snap selected widget to preset screen position"),
             (SLD_WGT_SCALE, "Selected widget scale from 70% to 180%"),
@@ -2107,6 +2116,20 @@ impl App {
                 self.desktop_tab
             } else if self.page == PAGE_PREFERENCES {
                 self.prefs_tab
+            } else if self.page == layout::PAGE_WIDGETS {
+                if !self.wgt_configuring {
+                    WGT_VIEW_PREVIEW
+                } else if self
+                    .selected_widget_index()
+                    .and_then(|i| self.widgets.widgets.get(i))
+                    .is_some_and(|w| is_borderless_clock_widget(&w.kind))
+                {
+                    WGT_VIEW_CONFIG_BORDERLESS
+                } else if self.selected_widget_index().is_some() {
+                    WGT_VIEW_CONFIG
+                } else {
+                    WGT_VIEW_PREVIEW
+                }
             } else {
                 self.inspector_tab
             },
@@ -2727,8 +2750,16 @@ impl App {
         if let Some(w) = active_target {
             if let Some(entry) = find_catalog(&w.kind) {
                 let key = format!(
-                    "inst:{}:{}:{}:{}:{}:{}",
-                    w.kind, w.surface, w.accent_rgb, w.text_mode, w.opacity_pct, w.param
+                    "inst:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}",
+                    w.kind,
+                    w.effective_surface(),
+                    w.accent_rgb,
+                    w.text_mode,
+                    w.opacity_pct,
+                    w.color_rgb,
+                    w.day_rgb,
+                    w.date_rgb,
+                    w.time_rgb
                 );
                 if self.wgt_preview_key != key {
                     let next = render_widget_preview_still(entry, Some(w)).map(Arc::new);
@@ -2856,12 +2887,7 @@ impl App {
         }
     }
 
-    fn choose_custom_glow_color(&mut self) -> Option<u32> {
-        let current = if self.top_bar.glow_theme == "auto" {
-            self.top_bar.glow_rgb
-        } else {
-            resolve_top_bar_glow_rgb(&self.top_bar.glow_theme, self.top_bar.glow_rgb)
-        };
+    fn pick_custom_color(&mut self, current: u32) -> Option<u32> {
         let r = (current >> 16) & 0xFF;
         let g = (current >> 8) & 0xFF;
         let b = current & 0xFF;
@@ -2880,6 +2906,15 @@ impl App {
         let c = cc.rgbResult.0;
         let rgb = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
         Some(rgb & 0x00FF_FFFF)
+    }
+
+    fn choose_custom_glow_color(&mut self) -> Option<u32> {
+        let current = if self.top_bar.glow_theme == "auto" {
+            self.top_bar.glow_rgb
+        } else {
+            resolve_top_bar_glow_rgb(&self.top_bar.glow_theme, self.top_bar.glow_rgb)
+        };
+        self.pick_custom_color(current)
     }
 
     fn save(&mut self) {
@@ -3601,6 +3636,12 @@ impl App {
         let can_browse = wgt_sel
             .and_then(|i| self.widgets.widgets.get(i))
             .is_some_and(|w| krack_core::widgets::is_clock_format_widget(&w.kind));
+        let is_borderless = wgt_sel
+            .and_then(|i| self.widgets.widgets.get(i))
+            .is_some_and(|w| is_borderless_clock_widget(&w.kind));
+        if let Some(widget) = self.control_mut(BTN_WGT_CONFIGURE) {
+            widget.enabled = available && has_wgt_sel;
+        }
         for id in [
             BTN_WGT_TOGGLE_VIS,
             BTN_WGT_REMOVE,
@@ -3611,23 +3652,27 @@ impl App {
             CMB_WGT_SNAP,
             CMB_WGT_VISIBILITY,
             SLD_WGT_SCALE,
-            SLD_WGT_OPACITY,
             EDT_WGT_PARAM,
             BTN_WGT_PARAM_SAVE,
             BTN_WGT_PARAM_RESET,
+            BTN_WGT_COLOR_ALL,
+            BTN_WGT_COLOR_RESET,
         ] {
             if let Some(widget) = self.control_mut(id) {
                 widget.enabled = available && has_wgt_sel;
             }
         }
-        for i in 0..4 {
-            if let Some(widget) = self.control_mut(BTN_WGT_SURF_BASE + i) {
-                widget.enabled = available && has_wgt_sel;
+        for id in [BTN_WGT_COLOR_DAY, BTN_WGT_COLOR_DATE, BTN_WGT_COLOR_TIME] {
+            if let Some(widget) = self.control_mut(id) {
+                widget.enabled = available && has_wgt_sel && is_borderless;
             }
         }
-        for i in 0..WIDGET_ACCENT_PRESETS.len() as i32 {
-            if let Some(widget) = self.control_mut(BTN_WGT_ACCENT_BASE + i) {
-                widget.enabled = available && has_wgt_sel;
+        if let Some(widget) = self.control_mut(SLD_WGT_OPACITY) {
+            widget.enabled = available && has_wgt_sel && !is_borderless;
+        }
+        for i in 0..4 {
+            if let Some(widget) = self.control_mut(BTN_WGT_SURF_BASE + i) {
+                widget.enabled = available && has_wgt_sel && !is_borderless;
             }
         }
         if let Some(widget) = self.control_mut(BTN_WGT_PARAM_BROWSE) {
@@ -4443,6 +4488,10 @@ impl App {
             .selected_widget_index()
             .and_then(|i| self.widgets.widgets.get(i))
             .cloned();
+        let cfg_active = self.wgt_configuring && sel_w.is_some();
+        if let Some(widget) = self.control_mut(BTN_WGT_CONFIGURE) {
+            widget.text = if cfg_active { "Done" } else { "Configure" }.into();
+        }
         if let Some(w) = sel_w {
             let entry = find_catalog(&w.kind);
             let num = entry.map(|e| e.number).unwrap_or(0);
@@ -4511,6 +4560,18 @@ impl App {
                     "Browse…"
                 }
                 .into();
+            }
+            if let Some(widget) = self.control_mut(BTN_WGT_COLOR_ALL) {
+                widget.text = fmt_color_btn("Whole", w.color_rgb);
+            }
+            if let Some(widget) = self.control_mut(BTN_WGT_COLOR_DAY) {
+                widget.text = fmt_color_btn("Day", w.day_rgb);
+            }
+            if let Some(widget) = self.control_mut(BTN_WGT_COLOR_DATE) {
+                widget.text = fmt_color_btn("Date", w.date_rgb);
+            }
+            if let Some(widget) = self.control_mut(BTN_WGT_COLOR_TIME) {
+                widget.text = fmt_color_btn("Time", w.time_rgb);
             }
         } else {
             if let Some(entry) = self.inspected_catalog_entry() {
@@ -4864,9 +4925,12 @@ impl App {
             .and_then(|idx| self.widgets.widgets.get(idx))
         {
             view.widget_scale_pct = w.scale_pct;
+            view.widget_is_borderless = is_borderless_clock_widget(&w.kind);
+            view.widget_configure = self.wgt_configuring;
+            view.widget_coords = format!("({}, {})  ·  {}×{}", w.x, w.y, w.scaled_size().0, w.scaled_size().1);
             view.widget_active_surface = WGT_UI_SURFACES
                 .iter()
-                .find(|&&(k, _)| k == w.surface)
+                .find(|&&(k, _)| k == w.effective_surface())
                 .map(|&(_, l)| l)
                 .unwrap_or("Clear")
                 .to_string();
@@ -4876,6 +4940,9 @@ impl App {
                 .to_string();
         } else if let Some(entry) = self.inspected_catalog_entry() {
             view.widget_scale_pct = 100;
+            view.widget_is_borderless = is_borderless_clock_widget(entry.slug);
+            view.widget_configure = false;
+            view.widget_coords.clear();
             view.widget_active_surface = entry.default_surface.to_string();
             view.widget_preview_name = entry.name.to_string();
         }
@@ -5505,6 +5572,7 @@ impl App {
                         widget.id == BTN_EXP_ICON_BASE + i as i32 && self.explorer.icon_style == s
                     })
                     || (widget.id == BTN_WGT_LOCK_ALL && self.widgets.global_locked)
+                    || (widget.id == BTN_WGT_CONFIGURE && self.wgt_configuring)
                     || (widget.id == BTN_WGT_CAT_ALL && self.wgt_category_filter == -1)
                     || (0..WGT_CATEGORIES.len())
                         .any(|i| widget.id == wgt_cat_btn_id(i) && self.wgt_category_filter == i as i32)
@@ -5514,11 +5582,11 @@ impl App {
                         .is_some_and(|w| {
                             (0..WGT_UI_SURFACES.len() as i32).any(|i| {
                                 widget.id == BTN_WGT_SURF_BASE + i
-                                    && w.surface == WGT_UI_SURFACES[i as usize].0
-                            }) || (0..WIDGET_ACCENT_PRESETS.len() as i32).any(|i| {
-                                widget.id == BTN_WGT_ACCENT_BASE + i
-                                    && w.accent_rgb == WIDGET_ACCENT_PRESETS[i as usize].1
-                            })
+                                    && w.effective_surface() == WGT_UI_SURFACES[i as usize].0
+                            }) || (widget.id == BTN_WGT_COLOR_ALL && w.color_rgb.is_some())
+                                || (widget.id == BTN_WGT_COLOR_DAY && w.day_rgb.is_some())
+                                || (widget.id == BTN_WGT_COLOR_DATE && w.date_rgb.is_some())
+                                || (widget.id == BTN_WGT_COLOR_TIME && w.time_rgb.is_some())
                         });
                 if let Some(index) = self.selected_library() {
                     if widget.id == FAVORITE_BUTTON || widget.id == PIN_BUTTON {
@@ -6830,6 +6898,9 @@ impl App {
         }
         if id == LST_WGT_ACTIVE {
             self.wgt_inspect_catalog = false;
+            if self.wgt_configuring {
+                self.place();
+            }
             self.set_controls();
             self.enabled();
             return;
@@ -8769,6 +8840,17 @@ impl App {
             self.add_selected_catalog_widget();
             return true;
         }
+        if id == BTN_WGT_CONFIGURE {
+            if self.selected_widget_index().is_some() {
+                self.wgt_configuring = !self.wgt_configuring;
+                self.wgt_inspect_catalog = false;
+                self.place();
+                self.set_controls();
+                self.enabled();
+                self.repaint_now();
+            }
+            return true;
+        }
         if id == BTN_WGT_TOGGLE_VIS {
             if let Some(idx) = self.selected_widget_index() {
                 self.wgt_inspect_catalog = false;
@@ -8792,6 +8874,12 @@ impl App {
                 if let Some(w) = self.control_mut(LST_WGT_ACTIVE) {
                     w.selected = next_sel;
                 }
+                if self.widgets.widgets.is_empty() || self.wgt_configuring {
+                    if self.widgets.widgets.is_empty() {
+                        self.wgt_configuring = false;
+                    }
+                    self.place();
+                }
                 self.save_widgets();
                 self.set_controls();
                 self.enabled();
@@ -8802,11 +8890,13 @@ impl App {
         if id == BTN_WGT_CLEAR_ALL {
             self.widgets.widgets.clear();
             self.widgets.enabled = false;
+            self.wgt_configuring = false;
             self.wgt_loaded_uid.clear();
             if let Some(w) = self.control_mut(LST_WGT_ACTIVE) {
                 w.selected = -1;
                 w.top = 0;
             }
+            self.place();
             self.save_widgets();
             self.set_controls();
             self.enabled();
@@ -8858,18 +8948,52 @@ impl App {
             let sidx = (id - BTN_WGT_SURF_BASE) as usize;
             if let Some(&(surface_id, _)) = WGT_UI_SURFACES.get(sidx) {
                 if let Some(idx) = self.selected_widget_index() {
-                    self.wgt_inspect_catalog = false;
-                    let w = &mut self.widgets.widgets[idx];
-                    w.surface = surface_id.into();
-                    if surface_id == "clear" && w.opacity_pct == 85 {
-                        w.opacity_pct = 0;
-                    } else if matches!(surface_id, "glass" | "nothing") && w.opacity_pct == 0 {
-                        w.opacity_pct = 85;
-                    } else if surface_id == "auto" {
-                        if let Some(entry) = find_catalog(&w.kind) {
-                            w.opacity_pct = if entry.default_surface == "clear" { 0 } else { 85 };
+                    if !is_borderless_clock_widget(&self.widgets.widgets[idx].kind) {
+                        self.wgt_inspect_catalog = false;
+                        let w = &mut self.widgets.widgets[idx];
+                        w.surface = surface_id.into();
+                        if surface_id == "clear" && w.opacity_pct == 85 {
+                            w.opacity_pct = 0;
+                        } else if matches!(surface_id, "glass" | "nothing") && w.opacity_pct == 0 {
+                            w.opacity_pct = 85;
+                        } else if surface_id == "auto" {
+                            if let Some(entry) = find_catalog(&w.kind) {
+                                w.opacity_pct = if entry.default_surface == "clear" { 0 } else { 85 };
+                            }
+                        }
+                        self.save_widgets();
+                        self.set_controls();
+                        self.enabled();
+                        if self.widgets.any_active() {
+                            self.job("widgets-config", false);
                         }
                     }
+                }
+            }
+            return true;
+        }
+        if matches!(
+            id,
+            BTN_WGT_COLOR_ALL | BTN_WGT_COLOR_DAY | BTN_WGT_COLOR_DATE | BTN_WGT_COLOR_TIME
+        ) {
+            if let Some(idx) = self.selected_widget_index() {
+                let w = &self.widgets.widgets[idx];
+                let seed = match id {
+                    BTN_WGT_COLOR_DAY => w.day_rgb.or(w.color_rgb),
+                    BTN_WGT_COLOR_DATE => w.date_rgb.or(w.color_rgb),
+                    BTN_WGT_COLOR_TIME => w.time_rgb.or(w.color_rgb),
+                    _ => w.color_rgb,
+                }
+                .unwrap_or(0xF5F5F7);
+                if let Some(rgb) = self.pick_custom_color(seed) {
+                    let w = &mut self.widgets.widgets[idx];
+                    match id {
+                        BTN_WGT_COLOR_DAY => w.day_rgb = Some(rgb),
+                        BTN_WGT_COLOR_DATE => w.date_rgb = Some(rgb),
+                        BTN_WGT_COLOR_TIME => w.time_rgb = Some(rgb),
+                        _ => w.color_rgb = Some(rgb),
+                    }
+                    self.wgt_inspect_catalog = false;
                     self.save_widgets();
                     self.set_controls();
                     self.enabled();
@@ -8880,20 +9004,19 @@ impl App {
             }
             return true;
         }
-        if (BTN_WGT_ACCENT_BASE..BTN_WGT_ACCENT_BASE + WIDGET_ACCENT_PRESETS.len() as i32)
-            .contains(&id)
-        {
-            let aidx = (id - BTN_WGT_ACCENT_BASE) as usize;
-            if let Some(&(_, rgb)) = WIDGET_ACCENT_PRESETS.get(aidx) {
-                if let Some(idx) = self.selected_widget_index() {
-                    self.wgt_inspect_catalog = false;
-                    self.widgets.widgets[idx].accent_rgb = rgb;
-                    self.save_widgets();
-                    self.set_controls();
-                    self.enabled();
-                    if self.widgets.any_active() {
-                        self.job("widgets-config", false);
-                    }
+        if id == BTN_WGT_COLOR_RESET {
+            if let Some(idx) = self.selected_widget_index() {
+                let w = &mut self.widgets.widgets[idx];
+                w.color_rgb = None;
+                w.day_rgb = None;
+                w.date_rgb = None;
+                w.time_rgb = None;
+                self.wgt_inspect_catalog = false;
+                self.save_widgets();
+                self.set_controls();
+                self.enabled();
+                if self.widgets.any_active() {
+                    self.job("widgets-config", false);
                 }
             }
             return true;
@@ -12062,6 +12185,7 @@ mod wiring_tests {
             BTN_WGT_CAT_BASE + 1,
             BTN_WGT_CAT_BASE + 2,
             BTN_WGT_ADD,
+            BTN_WGT_CONFIGURE,
             BTN_WGT_TOGGLE_VIS,
             BTN_WGT_REMOVE,
             BTN_WGT_CLEAR_ALL,
@@ -12074,12 +12198,11 @@ mod wiring_tests {
             BTN_WGT_SURF_BASE + 1,
             BTN_WGT_SURF_BASE + 2,
             BTN_WGT_SURF_BASE + 3,
-            BTN_WGT_ACCENT_BASE,
-            BTN_WGT_ACCENT_BASE + 1,
-            BTN_WGT_ACCENT_BASE + 2,
-            BTN_WGT_ACCENT_BASE + 3,
-            BTN_WGT_ACCENT_BASE + 4,
-            BTN_WGT_ACCENT_BASE + 5,
+            BTN_WGT_COLOR_ALL,
+            BTN_WGT_COLOR_DAY,
+            BTN_WGT_COLOR_DATE,
+            BTN_WGT_COLOR_TIME,
+            BTN_WGT_COLOR_RESET,
             BTN_WGT_PARAM_SAVE,
             BTN_WGT_PARAM_BROWSE,
             BTN_WGT_PARAM_RESET,
@@ -12172,7 +12295,11 @@ mod wiring_tests {
                     layout::PREFS_TAB_AUTOMATION,
                 ][..]
             } else {
-                &[0][..]
+                &[
+                    layout::WGT_VIEW_PREVIEW,
+                    layout::WGT_VIEW_CONFIG,
+                    layout::WGT_VIEW_CONFIG_BORDERLESS,
+                ][..]
             };
             for &tab in tabs {
                 let scene = layout::layout(1580.0, 900.0, page, tab);

@@ -158,6 +158,15 @@ pub const SLD_SM_BLUR: i32 = 924;
 pub const CHK_SM_PINNED_CARDS: i32 = 925;
 pub const CHK_SM_HIDE_HEADERS: i32 = 926;
 pub const BTN_DESKTOP_THEME_BASE: i32 = 927;
+pub const BTN_WGT_CONFIGURE: i32 = 932;
+pub const BTN_WGT_COLOR_ALL: i32 = 933;
+pub const BTN_WGT_COLOR_DAY: i32 = 934;
+pub const BTN_WGT_COLOR_DATE: i32 = 935;
+pub const BTN_WGT_COLOR_TIME: i32 = 936;
+pub const BTN_WGT_COLOR_RESET: i32 = 937;
+pub const WGT_VIEW_PREVIEW: i32 = 0;
+pub const WGT_VIEW_CONFIG: i32 = 1;
+pub const WGT_VIEW_CONFIG_BORDERLESS: i32 = 2;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -778,43 +787,75 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
 
         let rpad = 16.0;
         let riw = (rw - 2.0) - 2.0 * rpad;
-        put(511, Pane::Right, rpad, 18.0, riw, 90.0);
-        let act_w = (riw - 20.0) / 5.0;
-        for (index, id) in [512, 513, 541, 542, 514].into_iter().enumerate() {
-            put(id, Pane::Right, rpad + index as f32 * (act_w + 5.0), 114.0, act_w, 26.0);
+        put(511, Pane::Right, rpad, 18.0, riw, 84.0);
+        let cfg_w = ((riw - 10.0) * 0.44).round();
+        let rem_w = ((riw - 10.0 - cfg_w) * 0.5).floor();
+        put(BTN_WGT_CONFIGURE, Pane::Right, rpad, 108.0, cfg_w, 26.0);
+        put(512, Pane::Right, rpad + cfg_w + 5.0, 108.0, rem_w, 26.0);
+        put(513, Pane::Right, rpad + cfg_w + rem_w + 10.0, 108.0, riw - cfg_w - rem_w - 10.0, 26.0);
+        let row2_w = (riw - 10.0) / 3.0;
+        for (index, id) in [541, 542, 514].into_iter().enumerate() {
+            put(id, Pane::Right, rpad + index as f32 * (row2_w + 5.0), 138.0, row2_w, 24.0);
         }
 
-        put(515, Pane::Right, rpad, 158.0, riw, 16.0);
-        let center_w = 74.0;
-        let toggle_w = ((riw - center_w - 16.0) / 2.0).floor();
-        put(516, Pane::Right, rpad, 178.0, toggle_w, 24.0);
-        put(CHK_WGT_AUTO_SNAP, Pane::Right, rpad + toggle_w + 8.0, 178.0, toggle_w, 24.0);
-        put(517, Pane::Right, rpad + riw - center_w, 178.0, center_w, 24.0);
+        if inspector_tab == WGT_VIEW_PREVIEW {
+            scene.right_height = 172.0;
+        } else {
+            put(515, Pane::Right, rpad, 172.0, riw, 15.0);
+            let center_w = 74.0;
+            let toggle_w = ((riw - center_w - 16.0) / 2.0).floor();
+            put(516, Pane::Right, rpad, 190.0, toggle_w, 24.0);
+            put(CHK_WGT_AUTO_SNAP, Pane::Right, rpad + toggle_w + 8.0, 190.0, toggle_w, 24.0);
+            put(517, Pane::Right, rpad + riw - center_w, 190.0, center_w, 24.0);
 
-        let surf_w = (riw - 15.0) / 4.0;
-        for index in 0..4 {
-            put(518 + index, Pane::Right, rpad + index as f32 * (surf_w + 5.0), 224.0, surf_w, 24.0);
-        }
-        let sw_w = (riw - 25.0) / 6.0;
-        for index in 0..6 {
-            put(522 + index, Pane::Right, rpad + index as f32 * (sw_w + 5.0), 268.0, sw_w, 24.0);
-        }
-        let rthird = (riw - 12.0) / 3.0;
-        put(528, Pane::Right, rpad, 314.0, rthird, 26.0);
-        put(529, Pane::Right, rpad + rthird + 6.0, 314.0, rthird, 26.0);
-        put(540, Pane::Right, rpad + (rthird + 6.0) * 2.0, 314.0, rthird, 26.0);
-        put(530, Pane::Right, rpad, 348.0, riw, 15.0);
-        put(531, Pane::Right, rpad, 364.0, riw, 20.0);
-        put(532, Pane::Right, rpad, 390.0, riw, 15.0);
-        put(533, Pane::Right, rpad, 406.0, riw, 20.0);
+            let is_borderless = inspector_tab == WGT_VIEW_CONFIG_BORDERLESS;
+            let rthird = (riw - 12.0) / 3.0;
+            let meta_y = if is_borderless {
+                let reset_w = 64.0;
+                put(BTN_WGT_COLOR_ALL, Pane::Right, rpad, 235.0, riw - reset_w - 6.0, 22.0);
+                put(BTN_WGT_COLOR_RESET, Pane::Right, rpad + riw - reset_w, 235.0, reset_w, 22.0);
+                for (idx, id) in [BTN_WGT_COLOR_DAY, BTN_WGT_COLOR_DATE, BTN_WGT_COLOR_TIME]
+                    .into_iter()
+                    .enumerate()
+                {
+                    put(id, Pane::Right, rpad + idx as f32 * (rthird + 6.0), 262.0, rthird, 22.0);
+                }
+                307.0
+            } else {
+                let surf_w = (riw - 15.0) / 4.0;
+                for index in 0..4 {
+                    put(518 + index, Pane::Right, rpad + index as f32 * (surf_w + 5.0), 235.0, surf_w, 22.0);
+                }
+                let reset_w = 64.0;
+                put(BTN_WGT_COLOR_ALL, Pane::Right, rpad, 275.0, riw - reset_w - 6.0, 22.0);
+                put(BTN_WGT_COLOR_RESET, Pane::Right, rpad + riw - reset_w, 275.0, reset_w, 22.0);
+                315.0
+            };
 
-        put(534, Pane::Right, rpad, 434.0, riw, 15.0);
-        put(535, Pane::Right, rpad, 452.0, riw, 26.0);
-        let opt_w = (riw - 12.0) / 3.0;
-        for index in 0..3 {
-            put(536 + index, Pane::Right, rpad + index as f32 * (opt_w + 6.0), 484.0, opt_w, 26.0);
+            put(528, Pane::Right, rpad, meta_y, rthird, 24.0);
+            put(529, Pane::Right, rpad + rthird + 6.0, meta_y, rthird, 24.0);
+            put(540, Pane::Right, rpad + (rthird + 6.0) * 2.0, meta_y, rthird, 24.0);
+
+            let scale_y = meta_y + 30.0;
+            put(530, Pane::Right, rpad, scale_y, riw, 14.0);
+            put(531, Pane::Right, rpad, scale_y + 15.0, riw, 18.0);
+
+            let param_lbl_y = if !is_borderless {
+                let op_y = scale_y + 37.0;
+                put(532, Pane::Right, rpad, op_y, riw, 14.0);
+                put(533, Pane::Right, rpad, op_y + 15.0, riw, 18.0);
+                op_y + 38.0
+            } else {
+                scale_y + 40.0
+            };
+            put(534, Pane::Right, rpad, param_lbl_y, riw, 14.0);
+            put(535, Pane::Right, rpad, param_lbl_y + 16.0, riw, 24.0);
+            let opt_w = (riw - 12.0) / 3.0;
+            for index in 0..3 {
+                put(536 + index, Pane::Right, rpad + index as f32 * (opt_w + 6.0), param_lbl_y + 44.0, opt_w, 24.0);
+            }
+            scene.right_height = param_lbl_y + 74.0;
         }
-        scene.right_height = 516.0;
     } else {
         let _ = PAGE_PREFERENCES;
         scene.prefs_tabs_bar = Rect::new(main_x, 60.0, 264.0_f32.min(main_w), 32.0);
@@ -927,7 +968,7 @@ mod tests {
         DESKTOP_TAB_START_MENU, DESKTOP_TAB_TASKBAR, DESKTOP_TAB_TOP_BAR,
         DESKTOP_TAB_TOP_BAR_BEHAVIOR, INSPECTOR_TAB_ADJUST, INSPECTOR_TAB_PLAYBACK,
         PAGE_DESKTOP, PAGE_PREFERENCES, PAGE_WALLPAPER, PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
-        PREFS_TAB_GENERAL,
+        PREFS_TAB_GENERAL, WGT_VIEW_CONFIG, WGT_VIEW_CONFIG_BORDERLESS, WGT_VIEW_PREVIEW,
     };
 
     #[test]
@@ -948,7 +989,7 @@ mod tests {
                 } else if page == PAGE_PREFERENCES {
                     &[PREFS_TAB_GENERAL, PREFS_TAB_AUTOMATION][..]
                 } else {
-                    &[0][..]
+                    &[WGT_VIEW_PREVIEW, WGT_VIEW_CONFIG, WGT_VIEW_CONFIG_BORDERLESS][..]
                 };
                 for &tab in tabs {
                     let scene = layout(width, height, page, tab);
@@ -1054,7 +1095,7 @@ mod tests {
                 } else if page == PAGE_PREFERENCES {
                     &[PREFS_TAB_GENERAL, PREFS_TAB_AUTOMATION][..]
                 } else {
-                    &[0][..]
+                    &[WGT_VIEW_PREVIEW, WGT_VIEW_CONFIG, WGT_VIEW_CONFIG_BORDERLESS][..]
                 };
                 for &tab in tabs {
                     let scene = layout(width, height, page, tab);
