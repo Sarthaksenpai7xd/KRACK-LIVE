@@ -157,6 +157,7 @@ pub const LBL_SM_BLUR: i32 = 923;
 pub const SLD_SM_BLUR: i32 = 924;
 pub const CHK_SM_PINNED_CARDS: i32 = 925;
 pub const CHK_SM_HIDE_HEADERS: i32 = 926;
+pub const BTN_DESKTOP_THEME_BASE: i32 = 927;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -431,14 +432,14 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             );
         }
 
-        // Left column: Live Interactive Desktop Preview + Frameless Master Toggle & Status
+        // Left column: Live Interactive Desktop Preview + Master Toggle, One-Click Theme & Status
         let c_w = cw - 2.0;
-        let preview_h = (content_h - 148.0).clamp(210.0, 340.0);
+        let preview_h = (content_h - 170.0).clamp(176.0, 304.0);
         scene.desktop_preview = Rect::new(0.0, 0.0, c_w, preview_h);
+        let py = preview_h + 18.0;
         if inspector_tab == DESKTOP_TAB_TOP_BAR
             || inspector_tab == DESKTOP_TAB_TOP_BAR_BEHAVIOR
         {
-            let py = preview_h + 18.0;
             let prev_w = if c_w < 340.0 { 98.0 } else { 122.0 };
             let rst_w = if c_w < 340.0 { 58.0 } else { 72.0 };
             put(641, Pane::Center, 16.0, py, (c_w - prev_w - rst_w - 48.0).max(80.0), 28.0);
@@ -452,9 +453,7 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             );
             put(642, Pane::Center, c_w - rst_w - 16.0, py, rst_w, 28.0);
             put(643, Pane::Center, 16.0, py + 34.0, c_w - 32.0, 20.0);
-            scene.center_height = (py + 104.0).min(content_h);
         } else {
-            let py = preview_h + 18.0;
             let (en_id, rst_id, st_id) = match inspector_tab {
                 DESKTOP_TAB_START_MENU => (462, 463, 464),
                 DESKTOP_TAB_SHELL_PANELS => (CHK_PNL_ENABLED, BTN_PNL_RESTORE, LBL_PNL_STATUS),
@@ -465,8 +464,20 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             put(en_id, Pane::Center, 16.0, py, c_w - btn_w - 40.0, 28.0);
             put(rst_id, Pane::Center, c_w - btn_w - 16.0, py, btn_w, 28.0);
             put(st_id, Pane::Center, 16.0, py + 34.0, c_w - 32.0, 20.0);
-            scene.center_height = (py + 104.0).min(content_h);
         }
+        let theme_y = py + 74.0;
+        let theme_w = ((c_w - 32.0 - 4.0 * 4.0) / 5.0).max(40.0);
+        for idx in 0..5 {
+            put(
+                BTN_DESKTOP_THEME_BASE + idx,
+                Pane::Center,
+                16.0 + idx as f32 * (theme_w + 4.0),
+                theme_y,
+                theme_w,
+                24.0,
+            );
+        }
+        scene.center_height = (py + 148.0).min(content_h);
 
         // Right column: Clean frameless customization flow (fits 1100x660 with ZERO scroll!)
         let pad = 22.0;

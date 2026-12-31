@@ -6,14 +6,15 @@
 
 use crate::canvas::Canvas;
 use crate::layout::{
-    Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_LIB_SHUFFLE,
-    BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
-    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
-    BTN_PNL_STYLE_BASE, BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
+    Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_DESKTOP_THEME_BASE,
+    BTN_LIB_SHUFFLE, BTN_PNL_STYLE_BASE, BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL,
+    BTN_PREF_PROF_ADAPTIVE, BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK,
+    BTN_PREF_THEME_WHITE, BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
     DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR, DESKTOP_TAB_TOP_BAR_BEHAVIOR,
     INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP, PAGE_PREFERENCES, PAGE_WALLPAPER,
     PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
 };
+use krack_core::desktop_theme::DESKTOP_THEMES;
 use krack_core::speed::speed_fraction;
 use krack_core::widgets::WIDGET_ACCENT_PRESETS;
 use krack_win::imaging::Still;
@@ -2564,10 +2565,12 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                     "Sculpts your Windows taskbar, system tray, and right-click menus into clear, blur, acrylic, obsidian, unified, tiles, smooth, shelf, or notch glass."
                 }
             };
-            let gy = s.desktop_preview.bottom() + 76.0;
-            if gy + 28.0 <= panel_h {
-                whisper_divider_pal(c, 16.0, gy - 6.0, card_w - 16.0, &pal);
-                c.label(guide, Rect::new(16.0, gy + 2.0, card_w - 32.0, 40.0), 10.5, pal.text2, false, false);
+            let py = s.desktop_preview.bottom() + 18.0;
+            eyebrow_pal(c, "ONE-CLICK THEME", Rect::new(16.0, py + 58.0, card_w - 32.0, 12.0), &pal);
+            let gy = py + 106.0;
+            if gy + 24.0 <= panel_h {
+                whisper_divider_pal(c, 16.0, gy - 4.0, card_w - 16.0, &pal);
+                c.label(guide, Rect::new(16.0, gy + 2.0, card_w - 32.0, 34.0), 10.0, pal.text2, false, false);
             }
         }
     } else if !right && v.page == PAGE_WIDGETS {
@@ -2691,6 +2694,7 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (273..=276).contains(&v.id)
         || (470..=472).contains(&v.id)
         || (BTN_PNL_STYLE_BASE..=BTN_PNL_STYLE_BASE + 2).contains(&v.id)
+        || (BTN_DESKTOP_THEME_BASE..BTN_DESKTOP_THEME_BASE + DESKTOP_THEMES.len() as i32).contains(&v.id)
         || (846..=852).contains(&v.id)
         || (884..=898).contains(&v.id)
         || (600..=603).contains(&v.id)

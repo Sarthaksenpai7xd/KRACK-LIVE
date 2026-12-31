@@ -1,7 +1,7 @@
 use crate::canvas::Canvas;
 use crate::layout::{
     self, Pane, Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS,
-    BTN_EXP_DRIVE_BASE, BTN_EXP_ICON_BASE, BTN_EXP_RESTORE, BTN_FOOTER_AUTO_OPT,
+    BTN_DESKTOP_THEME_BASE, BTN_EXP_DRIVE_BASE, BTN_EXP_ICON_BASE, BTN_EXP_RESTORE, BTN_FOOTER_AUTO_OPT,
     BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_STYLE_BASE, BTN_PNL_TILE_BASE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
     BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
@@ -43,6 +43,7 @@ use krack_core::settings::{
     format_pause_apps_csv, hotkey_from_vk, parse_hotkey_binding, parse_pause_apps_csv,
     performance_preset, sync_global_behavior, PlaybackSettings,
 };
+use krack_core::desktop_theme::{active_desktop_theme, apply_desktop_theme, DESKTOP_THEMES};
 use krack_core::explorer::{ExplorerSettings, EXPLORER_DRIVE_SHAPES, EXPLORER_ICON_STYLES};
 use krack_core::shell_panels::{ShellPanelsSettings, SHELL_PANEL_THEMES, SHELL_PANEL_TILE_SHAPES};
 use krack_core::start_menu::{StartMenuSettings, START_MENU_SIZES, START_MENU_THEMES};
@@ -1449,6 +1450,11 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "Start", BTN_DESKTOP_TAB_SM),
         (Kind::Button, "Panels", BTN_DESKTOP_TAB_PANELS),
         (Kind::Button, "Explorer", BTN_DESKTOP_TAB_EXPLORER),
+        (Kind::Button, "Clear", BTN_DESKTOP_THEME_BASE),
+        (Kind::Button, "Glass", BTN_DESKTOP_THEME_BASE + 1),
+        (Kind::Button, "Frosted", BTN_DESKTOP_THEME_BASE + 2),
+        (Kind::Button, "Obsidian", BTN_DESKTOP_THEME_BASE + 3),
+        (Kind::Button, "Frame", BTN_DESKTOP_THEME_BASE + 4),
         (Kind::Button, "[ ] Enable Dynamic Island", CHK_TOPBAR_ENABLED),
         (Kind::Button, "Reset", BTN_TOPBAR_RESTORE),
         (Kind::Label, "Dynamic Island off", LBL_TOPBAR_STATUS),
@@ -1935,6 +1941,11 @@ impl App {
             (BTN_DESKTOP_TAB_SM, "Start Menu transparency and layout settings"),
             (BTN_DESKTOP_TAB_PANELS, "Notification Center, Calendar, Toasts & Quick Settings (Control Center) Liquid Glass"),
             (BTN_DESKTOP_TAB_EXPLORER, "Deep File Explorer glass, drive storage shapes, typography & icon framing"),
+            (BTN_DESKTOP_THEME_BASE, "One-click theme: Clear glass across Taskbar, Start, Panels, Island, Tray & menus"),
+            (BTN_DESKTOP_THEME_BASE + 1, "One-click theme: Liquid Glass across Taskbar, Start, Panels, Island, Tray & menus"),
+            (BTN_DESKTOP_THEME_BASE + 2, "One-click theme: Frosted matte across Taskbar, Start, Panels, Island, Tray & menus"),
+            (BTN_DESKTOP_THEME_BASE + 3, "One-click theme: Pitch Obsidian across Taskbar, Start, Panels, Island, Tray & menus"),
+            (BTN_DESKTOP_THEME_BASE + 4, "One-click theme: Crisp Frame across Taskbar, Start, Panels, Island, Tray & menus"),
             (BTN_TOPBAR_GLOW_BASE, "Match Ambient Glow automatically to wallpaper and media artwork"),
             (BTN_TOPBAR_GLOW_CUSTOM, "Pick any custom Ambient Glow color (#RRGGBB)"),
             (CHK_TOPBAR_FOCUS, "Show or hide the Focus timer & goals tab in the Dynamic Island Hub"),
@@ -3416,6 +3427,11 @@ impl App {
             BTN_DESKTOP_TAB_SM,
             BTN_DESKTOP_TAB_PANELS,
             BTN_DESKTOP_TAB_EXPLORER,
+            BTN_DESKTOP_THEME_BASE,
+            BTN_DESKTOP_THEME_BASE + 1,
+            BTN_DESKTOP_THEME_BASE + 2,
+            BTN_DESKTOP_THEME_BASE + 3,
+            BTN_DESKTOP_THEME_BASE + 4,
             BTN_PREFS_TAB_GENERAL,
             BTN_PREFS_TAB_AUTOMATION,
             BTN_PREF_PROF_ADAPTIVE,
@@ -5416,6 +5432,15 @@ impl App {
                     || (widget.id == BTN_DESKTOP_TAB_SM && self.desktop_tab == DESKTOP_TAB_START_MENU)
                     || (widget.id == BTN_DESKTOP_TAB_PANELS && self.desktop_tab == DESKTOP_TAB_SHELL_PANELS)
                     || (widget.id == BTN_DESKTOP_TAB_EXPLORER && self.desktop_tab == DESKTOP_TAB_EXPLORER)
+                    || DESKTOP_THEMES.iter().enumerate().any(|(i, &(id, _))| {
+                        widget.id == BTN_DESKTOP_THEME_BASE + i as i32
+                            && active_desktop_theme(
+                                &self.taskbar,
+                                &self.start_menu,
+                                &self.shell_panels,
+                                &self.top_bar,
+                            ) == Some(id)
+                    })
                     || (widget.id == BTN_PREFS_TAB_GENERAL && self.prefs_tab == PREFS_TAB_GENERAL)
                     || (widget.id == BTN_PREFS_TAB_AUTOMATION && self.prefs_tab == PREFS_TAB_AUTOMATION)
                     || (widget.id == BTN_PREF_PROF_ADAPTIVE
@@ -8115,6 +8140,36 @@ impl App {
         }
         if id == BTN_FOOTER_AUTO_OPT {
             self.toggle_auto_optimize();
+            return true;
+        }
+        if (BTN_DESKTOP_THEME_BASE..BTN_DESKTOP_THEME_BASE + DESKTOP_THEMES.len() as i32)
+            .contains(&id)
+        {
+            let idx = (id - BTN_DESKTOP_THEME_BASE) as usize;
+            if let Some(&(theme_id, _)) = DESKTOP_THEMES.get(idx) {
+                if apply_desktop_theme(
+                    theme_id,
+                    &mut self.taskbar,
+                    &mut self.start_menu,
+                    &mut self.shell_panels,
+                    &mut self.explorer,
+                    &mut self.top_bar,
+                ) {
+                    self.save_taskbar();
+                    self.save_start_menu();
+                    self.save_shell_panels();
+                    self.save_explorer();
+                    self.save_top_bar();
+                    self.set_controls();
+                    self.enabled();
+                    self.repaint_now();
+                    self.job("taskbar-config", false);
+                    self.job("start-menu-config", false);
+                    self.job("shell-panels-config", false);
+                    self.job("explorer-config", false);
+                    self.job("top-bar-config", false);
+                }
+            }
             return true;
         }
         if id == CHK_TB_ENABLED {
@@ -11890,6 +11945,11 @@ mod wiring_tests {
             BTN_DESKTOP_TAB_SM,
             BTN_DESKTOP_TAB_PANELS,
             BTN_DESKTOP_TAB_EXPLORER,
+            BTN_DESKTOP_THEME_BASE,
+            BTN_DESKTOP_THEME_BASE + 1,
+            BTN_DESKTOP_THEME_BASE + 2,
+            BTN_DESKTOP_THEME_BASE + 3,
+            BTN_DESKTOP_THEME_BASE + 4,
             BTN_PREFS_TAB_GENERAL,
             BTN_PREFS_TAB_AUTOMATION,
             BTN_PREF_PROF_ADAPTIVE,

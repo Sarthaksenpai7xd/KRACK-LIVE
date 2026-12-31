@@ -8,6 +8,7 @@ pub mod blocker;
 pub mod build;
 pub mod config;
 pub mod coverage;
+pub mod desktop_theme;
 pub mod error;
 pub mod explorer;
 pub mod gpu_guard;
