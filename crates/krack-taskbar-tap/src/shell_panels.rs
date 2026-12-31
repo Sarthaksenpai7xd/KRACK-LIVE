@@ -28,8 +28,9 @@ use crate::{
     do_get_value, do_set_value, fe_get_name, glass_fallback_argb, insp_get_class_name,
     is_modifying, is_ui_element, liquid_glass_brush, liquid_rim_brush, parse_init_data,
     resolve_handle_for_inspectable, ro_get_static, set_boxed_thickness_dp, set_brush_dp,
-    set_corner_radius_dp, set_solid_brush_dp, static_get_dp,
-    vth_get_parent, wide_z, HandleGuard, IDependencyObject2Vtbl, IDependencyObjectVtbl,
+    set_corner_radius_4_dp, set_corner_radius_dp, set_solid_brush_dp, static_get_dp,
+    vth_get_child, vth_get_children_count, vth_get_parent, wide_z, HandleGuard,
+    IDependencyObject2Vtbl, IDependencyObjectVtbl,
     IDependencyPropertyChangedCallbackVtbl, IUnknownVtbl, IVisualTreeServiceCallback2Vtbl,
     IVisualTreeServiceVtbl, IXamlDiagnosticsVtbl, MappingViewGuard, ModifyingGuard,
     ParentChildRelation, PropSnapshot, VisualElement, GLOBAL_SHUTDOWN, IID_IBORDER_STATICS,
@@ -51,7 +52,7 @@ const IID_ICONTROL: GUID = GUID::from_u128(0xA8912263_2951_4F58_A9C5_5A134EAA7F0
 const IID_ICONTROL_STATICS7: GUID = GUID::from_u128(0xAEE1CA45_C910_5DAB_A266_FDF50C0BEDD2);
 
 pub(crate) const PANELS_TAP_SHARED_MAGIC: u32 = 0x4C57_504E; // Panels TAP shared magic
-pub(crate) const PANELS_TAP_SHARED_VERSION: u32 = 7;
+pub(crate) const PANELS_TAP_SHARED_VERSION: u32 = 10;
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PANEL_STYLE_CLEAR: u32 = 0;
@@ -86,8 +87,8 @@ impl PanelHostKind {
     }
     fn banner(self) -> &'static str {
         match self {
-            Self::NotificationCenter => "=== KRACK NotificationCenter TAP v7 attached ===",
-            Self::ControlCenter => "=== KRACK ControlCenter TAP v7 attached ===",
+            Self::NotificationCenter => "=== KRACK NotificationCenter TAP v10 attached ===",
+            Self::ControlCenter => "=== KRACK ControlCenter TAP v10 attached ===",
         }
     }
 }
@@ -177,6 +178,8 @@ pub(crate) enum PanelTargetKind {
     ToastSurface,
     TransparentInnerPlate,
     QuickSettingsTile,
+    QuickSettingsSplitLeft,
+    QuickSettingsSplitRight,
     FocusSection,
     ScrollBar,
     PipsPager,
@@ -334,12 +337,20 @@ pub(crate) fn classify_panel_node(
     if (elem_type.ends_with("PipsPager") || elem_name.contains("PipsPager")) && in_control_center {
         return Some(PanelTargetKind::PipsPager);
     }
-    if elem_name == "ContentPresenter"
-        && elem_type.ends_with("ContentPresenter")
-        && (direct_parent.0.contains("PaginatedToggleButton")
-            || matches!(direct_parent.1, "ToggleButton" | "SplitL2Button"))
-    {
-        return Some(PanelTargetKind::QuickSettingsTile);
+    if elem_name == "ContentPresenter" && elem_type.ends_with("ContentPresenter") {
+        if direct_parent.1 == "SplitL2Button" || direct_parent.0.contains("SplitL2Button") {
+            return Some(PanelTargetKind::QuickSettingsSplitRight);
+        }
+        if direct_parent.0.contains("PaginatedToggleButton") || direct_parent.1 == "ToggleButton" {
+            let split_container = parent_chain
+                .get(1)
+                .is_some_and(|&(t, n)| t.contains("Split") || n.contains("Split"));
+            return Some(if split_container {
+                PanelTargetKind::QuickSettingsSplitLeft
+            } else {
+                PanelTargetKind::QuickSettingsTile
+            });
+        }
     }
     if (elem_name == "CalendarControlScrollViewer" && elem_type.ends_with("ScrollViewer"))
         || (elem_name == "CalendarHeaderMinimizedOverlay" && elem_type.ends_with("Border"))
@@ -448,6 +459,32 @@ pub(crate) struct PanelGlassParams {
     pub(crate) tile_bg_argb: u32,
     pub(crate) tile_border_argb: u32,
     pub(crate) tile_radius: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PanelTileGeometry {
+    pub(crate) corners: [u32; 4],
+    pub(crate) borders: [u32; 4],
+}
+
+pub(crate) fn panel_tile_corner_and_border(
+    kind: PanelTargetKind,
+    tile_radius: u32,
+) -> PanelTileGeometry {
+    match kind {
+        PanelTargetKind::QuickSettingsSplitLeft => PanelTileGeometry {
+            corners: [tile_radius, 0, 0, tile_radius],
+            borders: [1, 1, 0, 1],
+        },
+        PanelTargetKind::QuickSettingsSplitRight => PanelTileGeometry {
+            corners: [0, tile_radius, tile_radius, 0],
+            borders: [1, 1, 1, 1],
+        },
+        _ => PanelTileGeometry {
+            corners: [tile_radius, tile_radius, tile_radius, tile_radius],
+            borders: [1, 1, 1, 1],
+        },
+    }
 }
 
 pub(crate) fn compute_panel_glass_params(
@@ -698,6 +735,7 @@ impl Default for PanelUiProps {
 
 struct SavedPanelTarget {
     kind: PanelTargetKind,
+    split_gp_key: usize,
     insp: *mut c_void,
     do_iface: *mut c_void,
     do2_iface: *mut c_void,
@@ -1050,7 +1088,13 @@ unsafe fn apply_panel_target_on_ui(
                 | PanelTargetKind::PipsPager
                 | PanelTargetKind::ToolTip
         );
-        let capture_bg = is_surface_target && t.kind != PanelTargetKind::QuickSettingsTile;
+        let capture_bg = is_surface_target
+            && !matches!(
+                t.kind,
+                PanelTargetKind::QuickSettingsTile
+                    | PanelTargetKind::QuickSettingsSplitLeft
+                    | PanelTargetKind::QuickSettingsSplitRight
+            );
         if !t.styled {
             if is_surface_target {
                 if capture_bg {
@@ -1260,16 +1304,35 @@ unsafe fn apply_panel_target_on_ui(
                     restore_saved_target(&mut t, &p);
                 }
             }
-            PanelTargetKind::QuickSettingsTile => {
+            PanelTargetKind::QuickSettingsTile
+            | PanelTargetKind::QuickSettingsSplitLeft
+            | PanelTargetKind::QuickSettingsSplitRight => {
                 if cfg.style_control_center {
                     // Never write a local Background DP on Quick Settings tiles: doing so
                     // overrides VisualStateManager Checked/Active accent brushes and makes
                     // active Wi-Fi/Bluetooth split tiles show a dark icon on a dark grey fill.
+                    let geom = panel_tile_corner_and_border(t.kind, params.tile_radius);
                     let _ = set_solid_brush_dp(do_iface, bb_dp, params.tile_border_argb);
                     if !bt_dp.is_null() {
-                        set_boxed_thickness_dp(do_iface, bt_dp, p.border_thickness, 1, 1, 1, 1);
+                        set_boxed_thickness_dp(
+                            do_iface,
+                            bt_dp,
+                            p.border_thickness,
+                            geom.borders[0],
+                            geom.borders[1],
+                            geom.borders[2],
+                            geom.borders[3],
+                        );
                     }
-                    set_corner_radius_dp(do_iface, cr_dp, p.border_corner, params.tile_radius);
+                    set_corner_radius_4_dp(
+                        do_iface,
+                        cr_dp,
+                        p.border_corner,
+                        geom.corners[0],
+                        geom.corners[1],
+                        geom.corners[2],
+                        geom.corners[3],
+                    );
                     styled_now = !cr_dp.is_null() || !bb_dp.is_null();
                 } else {
                     restore_saved_target(&mut t, &p);
@@ -1730,6 +1793,39 @@ unsafe fn gather_parent_chain(
     chain
 }
 
+unsafe fn inspect_split_tile_grandparent(vth: *mut c_void, do_iface: *mut c_void) -> (usize, bool) {
+    if vth.is_null() || do_iface.is_null() || !is_ui_element(do_iface) {
+        return (0, false);
+    }
+    let parent = vth_get_parent(vth, do_iface);
+    if parent.is_null() {
+        return (0, false);
+    }
+    let gp = vth_get_parent(vth, parent);
+    com_release(parent);
+    if gp.is_null() {
+        return (0, false);
+    }
+    let gp_key = canonical_iunknown_key(gp);
+    let count = vth_get_children_count(vth, gp).min(8);
+    let mut has_split_l2 = false;
+    for i in 0..count {
+        let child = vth_get_child(vth, gp, i);
+        if child.is_null() {
+            continue;
+        }
+        let cname = fe_get_name(child);
+        let ctype = insp_get_class_name(child);
+        com_release(child);
+        if cname == "SplitL2Button" || ctype.contains("SplitL2Button") {
+            has_split_l2 = true;
+            break;
+        }
+    }
+    com_release(gp);
+    (gp_key, has_split_l2)
+}
+
 unsafe extern "system" fn ptc_on_vtc(
     this: *mut c_void,
     _relation: *const ParentChildRelation,
@@ -1874,7 +1970,7 @@ unsafe extern "system" fn ptc_on_vtc(
         .iter()
         .map(|(t, n)| (t.as_str(), n.as_str()))
         .collect();
-    let Some(kind) = classify_panel_node(&elem_type, &elem_name, &chain_refs) else {
+    let Some(mut kind) = classify_panel_node(&elem_type, &elem_name, &chain_refs) else {
         com_release(insp);
         return S_OK;
     };
@@ -1884,6 +1980,30 @@ unsafe extern "system" fn ptc_on_vtc(
         return S_OK;
     }
     ctx.register_dispatcher(do_iface);
+    let split_gp_key = if matches!(
+        kind,
+        PanelTargetKind::QuickSettingsTile
+            | PanelTargetKind::QuickSettingsSplitLeft
+            | PanelTargetKind::QuickSettingsSplitRight
+    ) {
+        let (gp_key, has_split_l2) = inspect_split_tile_grandparent(vth, do_iface);
+        if kind == PanelTargetKind::QuickSettingsTile && gp_key != 0 {
+            let right_tracked = PANEL_UI_STATE.with(|cell| {
+                cell.try_borrow().ok().is_some_and(|st| {
+                    st.targets.values().any(|t| {
+                        t.kind == PanelTargetKind::QuickSettingsSplitRight
+                            && t.split_gp_key == gp_key
+                    })
+                })
+            });
+            if has_split_l2 || right_tracked {
+                kind = PanelTargetKind::QuickSettingsSplitLeft;
+            }
+        }
+        gp_key
+    } else {
+        0
+    };
     let is_border = elem_type.ends_with("Border");
     let is_grid = elem_type.ends_with("Grid");
     let is_panel = is_grid
@@ -1917,6 +2037,7 @@ unsafe extern "system" fn ptc_on_vtc(
     let do2_iface = com_qi(insp, &IID_IDEPENDENCY_OBJECT2);
     let mut target = SavedPanelTarget {
         kind,
+        split_gp_key,
         insp,
         do_iface,
         do2_iface,
@@ -2009,6 +2130,29 @@ unsafe extern "system" fn ptc_on_vtc(
     );
     let cfg = ctx.snapshot();
     apply_panel_target_on_ui(ctx, key, &cfg);
+    if kind == PanelTargetKind::QuickSettingsSplitRight && split_gp_key != 0 {
+        let upgrade_left_key = PANEL_UI_STATE.with(|cell| {
+            let Ok(mut st) = cell.try_borrow_mut() else {
+                return None;
+            };
+            let found = st
+                .targets
+                .iter_mut()
+                .find(|(_, t)| {
+                    t.kind == PanelTargetKind::QuickSettingsTile && t.split_gp_key == split_gp_key
+                });
+            if let Some((&lk, t)) = found {
+                t.kind = PanelTargetKind::QuickSettingsSplitLeft;
+                t.last_sig = 0;
+                Some(lk)
+            } else {
+                None
+            }
+        });
+        if let Some(lk) = upgrade_left_key {
+            apply_panel_target_on_ui(ctx, lk, &cfg);
+        }
+    }
     S_OK
 }
 
@@ -2428,7 +2572,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ShellPanelsTapSharedState>(), 128);
         assert_eq!(std::mem::offset_of!(ShellPanelsTapSharedState, shutdown), 60);
         assert_eq!(PANELS_TAP_SHARED_MAGIC, 0x4C57_504E);
-        assert_eq!(PANELS_TAP_SHARED_VERSION, 7);
+        assert_eq!(PANELS_TAP_SHARED_VERSION, 10);
     }
 
     #[test]
@@ -2543,7 +2687,18 @@ mod tests {
                 "ContentPresenter",
                 &[("Windows.UI.Xaml.Controls.Button", "SplitL2Button")]
             ),
-            Some(PanelTargetKind::QuickSettingsTile)
+            Some(PanelTargetKind::QuickSettingsSplitRight)
+        );
+        assert_eq!(
+            classify_panel_node(
+                "Windows.UI.Xaml.Controls.ContentPresenter",
+                "ContentPresenter",
+                &[
+                    ("ControlCenter.PaginatedToggleButton", "ToggleButton"),
+                    ("Windows.UI.Xaml.Controls.Grid", "SplitToggleGrid"),
+                ]
+            ),
+            Some(PanelTargetKind::QuickSettingsSplitLeft)
         );
         // Inner chrome inside Quick Settings buttons/toggles/sliders must never be
         // zeroed as TransparentInnerPlate (preserves active Wi-Fi/Bluetooth visuals).
@@ -2617,5 +2772,39 @@ mod tests {
         assert_eq!(b32.tile_radius, 2);
         let g16 = compute_panel_glass_params(PANEL_STYLE_GLASS, 50, 16, 18, 0, 0x334455, false);
         assert_eq!(g16, b16);
+    }
+
+    #[test]
+    fn quick_settings_split_pill_inner_seam_zero_across_all_tile_shapes() {
+        for (tile_shape, expected_r) in [(TILE_PILL, 20), (TILE_ROUNDED, 10), (TILE_SHARP, 2)] {
+            let p = compute_panel_glass_params(
+                PANEL_STYLE_GLASS,
+                0,
+                40,
+                28,
+                tile_shape,
+                0x334455,
+                false,
+            );
+            assert_eq!(p.tile_radius, expected_r);
+            let left = panel_tile_corner_and_border(
+                PanelTargetKind::QuickSettingsSplitLeft,
+                p.tile_radius,
+            );
+            let right = panel_tile_corner_and_border(
+                PanelTargetKind::QuickSettingsSplitRight,
+                p.tile_radius,
+            );
+            let single = panel_tile_corner_and_border(
+                PanelTargetKind::QuickSettingsTile,
+                p.tile_radius,
+            );
+            assert_eq!(left.corners, [expected_r, 0, 0, expected_r]);
+            assert_eq!(left.borders, [1, 1, 0, 1]);
+            assert_eq!(right.corners, [0, expected_r, expected_r, 0]);
+            assert_eq!(right.borders, [1, 1, 1, 1]);
+            assert_eq!(single.corners, [expected_r, expected_r, expected_r, expected_r]);
+            assert_eq!(single.borders, [1, 1, 1, 1]);
+        }
     }
 }
