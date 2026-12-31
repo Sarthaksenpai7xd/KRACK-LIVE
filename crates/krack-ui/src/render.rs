@@ -83,6 +83,9 @@ pub struct View {
     pub sm_hide_all_apps: bool,
     pub sm_hide_search: bool,
     pub sm_hide_footer: bool,
+    pub sm_blur: u8,
+    pub sm_pinned_cards: bool,
+    pub sm_hide_headers: bool,
     pub sm_username: String,
 
     pub shell_preview_icons: Vec<(String, Option<Arc<Still>>)>,
@@ -186,6 +189,9 @@ impl Default for View {
             sm_hide_all_apps: true,
             sm_hide_search: false,
             sm_hide_footer: false,
+            sm_blur: 16,
+            sm_pinned_cards: false,
+            sm_hide_headers: false,
             sm_username: "User".into(),
             shell_preview_icons: Vec::new(),
             top_bar_enabled: true,
@@ -1488,26 +1494,27 @@ fn draw_start_menu_preview(c: &mut Canvas, stage: Rect, v: &View) {
     };
     let card = Rect::new(px, py, pw, ph);
 
+    let blur_f = (f32::from(v.sm_blur.min(40)) / 40.0).clamp(0.0, 1.0);
     let (base_rgb, fill_a, border_a, border_w, ink) = if !v.sm_enabled {
         (0x141414, 0.88, 0.22, 1.0, WHITE)
     } else if is_frosted {
         // Creamy bokeh frosted glass with high-contrast dark ink
-        (0xE6E6E6, 0.42 + op * 0.36, 0.72, 1.0, INK_DARK)
+        (0xE6E6E6, (0.34 + op * 0.36 + blur_f * 0.14).clamp(0.32, 0.86), 0.72, 1.0, INK_DARK)
     } else if is_clear {
         // Crystal ultra-translucent glass showing wallpaper cleanly through
-        (0x161616, 0.11 + op * 0.26, 0.46, 0.9, WHITE)
+        (0x161616, (0.08 + op * 0.26 + blur_f * 0.08).clamp(0.08, 0.44), 0.46, 0.9, WHITE)
     } else if is_obsidian {
         // Matte pitch-black OLED monolith
         (0x060606, 0.96, 0.18, 1.0, WHITE)
     } else if is_frame {
         // Crisp sharp white wireframe
-        (0x0C0C0C, 0.28 + op * 0.34, 0.92, 1.8, WHITE)
+        (0x0C0C0C, 0.26 + op * 0.34 + blur_f * 0.08, 0.92, 1.8, WHITE)
     } else if is_docked {
         // Bottom-docked flat base glass with bright top crown
-        (0x101010, 0.48 + op * 0.34, 0.26, 1.0, WHITE)
+        (0x101010, (0.42 + op * 0.34 + blur_f * 0.12).clamp(0.40, 0.88), 0.26, 1.0, WHITE)
     } else {
         // Bento floating glass panel
-        (0x111111, 0.52 + op * 0.32, 0.26, 1.0, WHITE)
+        (0x111111, (0.46 + op * 0.32 + blur_f * 0.10).clamp(0.44, 0.88), 0.26, 1.0, WHITE)
     };
 
     if !is_docked {
@@ -1553,20 +1560,24 @@ fn draw_start_menu_preview(c: &mut Canvas, stage: Rect, v: &View) {
     let rec_reserve = if v.sm_hide_rec { 0.0 } else { 42.0 };
     let pinned_avail_h = (card.bottom() - footer_h - rec_reserve - cur_y - 6.0).max(56.0);
     let pinned_card = Rect::new(px + 10.0, cur_y, pw - 20.0, pinned_avail_h);
-    if is_bento && v.sm_enabled {
+    let show_cards = (is_bento || v.sm_pinned_cards) && v.sm_enabled;
+    let hide_hdrs = v.sm_hide_headers && v.sm_enabled;
+    if show_cards {
         c.fill_rgba(pinned_card, WHITE, 0.05, 10.0);
         c.border_rgba(pinned_card, WHITE, 0.11, 0.8, 10.0);
     }
 
-    c.label_rgba("Pinned", Rect::new(px + 16.0, cur_y + 4.0, 60.0, 12.0), 7.8, ink, 0.90, true, false);
+    if !hide_hdrs {
+        c.label_rgba("Pinned", Rect::new(px + 16.0, cur_y + 4.0, 60.0, 12.0), 7.8, ink, 0.90, true, false);
+    }
     if !v.sm_hide_all_apps {
         let all_r = Rect::new(card.right() - 48.0, cur_y + 3.0, 34.0, 13.0);
-        if is_bento && v.sm_enabled {
+        if show_cards {
             c.fill_rgba(all_r, WHITE, 0.09, 6.5);
         }
         c.label_rgba("All ›", all_r, 7.2, ink, 0.72, false, true);
     }
-    cur_y += 18.0;
+    cur_y += if !hide_hdrs || !v.sm_hide_all_apps { 18.0 } else { 6.0 };
 
     let default_names = [
         "Files", "Browser", "Terminal", "Settings",
@@ -1606,13 +1617,15 @@ fn draw_start_menu_preview(c: &mut Canvas, stage: Rect, v: &View) {
     let rec_y = pinned_card.bottom() + 6.0;
     if !v.sm_hide_rec && rec_y + 32.0 <= card.bottom() - footer_h {
         let rec_box = Rect::new(px + 10.0, rec_y, pw - 20.0, (card.bottom() - footer_h - rec_y - 4.0).min(36.0));
-        if is_bento && v.sm_enabled {
+        if show_cards {
             c.fill_rgba(rec_box, WHITE, 0.05, 9.0);
             c.border_rgba(rec_box, WHITE, 0.11, 0.8, 9.0);
         } else {
             c.line_rgba(px + 14.0, rec_y - 2.0, card.right() - 14.0, rec_y - 2.0, ink, 0.14, 0.9);
         }
-        c.label_rgba("Recommended", Rect::new(px + 16.0, rec_y + 2.0, 80.0, 11.0), 7.2, ink, 0.82, true, false);
+        if !hide_hdrs {
+            c.label_rgba("Recommended", Rect::new(px + 16.0, rec_y + 2.0, 80.0, 11.0), 7.2, ink, 0.82, true, false);
+        }
         let rec_docs = ["Setup Guide.md", "Wallpaper.mp4"];
         for (k, doc) in rec_docs.iter().enumerate() {
             let rx = px + 16.0 + k as f32 * ((pw - 32.0) * 0.52);
@@ -1642,10 +1655,11 @@ fn draw_start_menu_preview(c: &mut Canvas, stage: Rect, v: &View) {
         "Native Windows Start Menu".to_string()
     } else {
         format!(
-            "{}  ·  {}  ·  {}%{}",
+            "{}  ·  {}  ·  {}%  ·  Blur {}px{}",
             sm_style_display_name(style_id),
             sm_size_display_name(size_id),
             v.sm_opacity,
+            v.sm_blur,
             if !is_frame && v.sm_radius > 0 {
                 format!("  ·  {}px", v.sm_radius)
             } else {
@@ -2505,9 +2519,9 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
             }
             DESKTOP_TAB_START_MENU => {
                 eyebrow_pal(c, "START MENU FINISH (WINDOWS 11)", Rect::new(pad, 14.0, riw, 12.0), &pal);
-                whisper_divider_pal(c, pad, 203.0, pad + riw, &pal);
-                eyebrow_pal(c, "SIZE & MINIMAL LAYOUT", Rect::new(pad, 207.0, riw, 11.0), &pal);
-                whisper_divider_pal(c, pad, 334.0, pad + riw, &pal);
+                whisper_divider_pal(c, pad, 196.0, pad + riw, &pal);
+                eyebrow_pal(c, "SIZE & LAYOUT", Rect::new(pad, 200.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 348.0, pad + riw, &pal);
             }
             DESKTOP_TAB_SHELL_PANELS => {
                 eyebrow_pal(c, "PANEL FINISH", Rect::new(pad, 10.0, riw, 11.0), &pal);
@@ -3685,9 +3699,24 @@ mod tests {
         no_search.sm_hide_search = true;
         assert_ne!(h_base, hash_desktop_preview(&no_search), "sm_hide_search had no visual effect");
 
-        let mut no_footer = base;
+        let mut no_footer = base.clone();
         no_footer.sm_hide_footer = true;
         assert_ne!(h_base, hash_desktop_preview(&no_footer), "sm_hide_footer had no visual effect");
+
+        let mut no_headers = base.clone();
+        no_headers.sm_hide_headers = true;
+        assert_ne!(h_base, hash_desktop_preview(&no_headers), "sm_hide_headers had no visual effect");
+
+        let mut blur_hi = base.clone();
+        blur_hi.sm_blur = 40;
+        assert_ne!(h_base, hash_desktop_preview(&blur_hi), "sm_blur had no visual effect");
+
+        let mut clear_plain = base;
+        clear_plain.sm_style = "clear".into();
+        clear_plain.sm_pinned_cards = false;
+        let h_clear = hash_desktop_preview(&clear_plain);
+        clear_plain.sm_pinned_cards = true;
+        assert_ne!(h_clear, hash_desktop_preview(&clear_plain), "sm_pinned_cards had no visual effect");
     }
 
     #[test]

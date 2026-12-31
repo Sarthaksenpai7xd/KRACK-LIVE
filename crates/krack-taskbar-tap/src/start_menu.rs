@@ -54,7 +54,7 @@ const E_POINTER: HRESULT = HRESULT(-2147467261); // 0x80004003
 const E_NOINTERFACE: HRESULT = HRESULT(-2147467262); // 0x80004002
 
 pub(crate) const START_TAP_SHARED_MAGIC: u32 = 0x4C57_534D; // 'LWSM'
-pub(crate) const START_TAP_SHARED_VERSION: u32 = 30;
+pub(crate) const START_TAP_SHARED_VERSION: u32 = 31;
 
 const STYLE_CLEAR: u32 = 0;
 const STYLE_GLASS: u32 = 1;
@@ -105,7 +105,10 @@ pub(crate) struct StartTapSharedState {
     pub(crate) float_gap: AtomicU32,
     pub(crate) adaptive_tint_rgb: AtomicU32,
     pub(crate) wallpaper_is_light: AtomicU32,
-    pub(crate) _reserved: [u32; 8],
+    pub(crate) blur_amount: AtomicU32,
+    pub(crate) pinned_cards: AtomicU32,
+    pub(crate) hide_headers: AtomicU32,
+    pub(crate) _reserved: [u32; 5],
 }
 const _: () = assert!(std::mem::size_of::<StartTapSharedState>() == 128);
 
@@ -528,6 +531,10 @@ struct StartApplySig {
     hide_all_apps: bool,
     hide_search: bool,
     hide_footer: bool,
+    float_gap: u32,
+    blur_amount: u32,
+    pinned_cards: bool,
+    hide_headers: bool,
     adaptive_tint_rgb: u32,
     wallpaper_is_light: bool,
     work_w: i32,
@@ -549,6 +556,10 @@ impl StartApplySig {
             hide_all_apps: cfg.hide_all_apps,
             hide_search: cfg.hide_search,
             hide_footer: cfg.hide_footer,
+            float_gap: cfg.float_gap,
+            blur_amount: cfg.blur_amount,
+            pinned_cards: cfg.pinned_cards,
+            hide_headers: cfg.hide_headers,
             adaptive_tint_rgb: cfg.adaptive_tint_rgb,
             wallpaper_is_light: cfg.wallpaper_is_light,
             work_w,
@@ -570,6 +581,9 @@ struct StartConfigSnapshot {
     hide_search: bool,
     hide_footer: bool,
     float_gap: u32,
+    blur_amount: u32,
+    pinned_cards: bool,
+    hide_headers: bool,
     adaptive_tint_rgb: u32,
     wallpaper_is_light: bool,
     shutdown: bool,
@@ -589,6 +603,9 @@ impl StartConfigSnapshot {
             hide_search: s.hide_search.load(Ordering::Acquire) != 0,
             hide_footer: s.hide_footer.load(Ordering::Acquire) != 0,
             float_gap: s.float_gap.load(Ordering::Acquire).min(24),
+            blur_amount: s.blur_amount.load(Ordering::Acquire).min(40),
+            pinned_cards: s.pinned_cards.load(Ordering::Acquire) != 0,
+            hide_headers: s.hide_headers.load(Ordering::Acquire) != 0,
             adaptive_tint_rgb: s.adaptive_tint_rgb.load(Ordering::Acquire) & 0x00FF_FFFF,
             wallpaper_is_light: s.wallpaper_is_light.load(Ordering::Acquire) != 0,
             shutdown: s.shutdown.load(Ordering::Acquire) != 0,
@@ -2058,6 +2075,19 @@ unsafe fn remove_start_handle_on_ui_thread(ctx: &Arc<StartTapContext>, handle: u
     }
 }
 
+pub(crate) fn start_blur_sigma(base_sigma: f32, blur_amount: u32) -> f32 {
+    let b = blur_amount.min(40);
+    if b == 0 {
+        return 0.0;
+    }
+    if b <= 16 {
+        base_sigma * (f32::from(b as u16) / 16.0)
+    } else {
+        let extra = (f32::from((b - 16) as u16) / 24.0) * (40.0 - base_sigma).max(8.0);
+        (base_sigma + extra).clamp(base_sigma, 40.0)
+    }
+}
+
 unsafe fn apply_surface_border_style(
     ctx: &StartTapContext,
     target: &mut StartTrackedTarget,
@@ -2072,7 +2102,7 @@ unsafe fn apply_surface_border_style(
             let col = crate::blend_adaptive_tint(base, cfg.adaptive_tint_rgb, 0.24);
             let (fill, mode_used) = liquid_glass_brush(
                 target.insp,
-                28.0,
+                start_blur_sigma(28.0, cfg.blur_amount),
                 1.30,
                 col,
                 0.46 + 0.34 * (t as f32),
@@ -2089,7 +2119,7 @@ unsafe fn apply_surface_border_style(
             let col = crate::blend_adaptive_tint(base, cfg.adaptive_tint_rgb, 0.34);
             let (fill, mode_used) = liquid_glass_brush(
                 target.insp,
-                18.0,
+                start_blur_sigma(18.0, cfg.blur_amount),
                 1.20,
                 col,
                 0.50 + 0.28 * (t as f32),
@@ -2106,7 +2136,7 @@ unsafe fn apply_surface_border_style(
             let col = crate::blend_adaptive_tint(base, cfg.adaptive_tint_rgb, 0.26);
             let (fill, mode_used) = liquid_glass_brush(
                 target.insp,
-                22.0,
+                start_blur_sigma(22.0, cfg.blur_amount),
                 1.35,
                 col,
                 0.52 + 0.30 * (t as f32),
@@ -2123,7 +2153,7 @@ unsafe fn apply_surface_border_style(
             let col = crate::blend_adaptive_tint(base, cfg.adaptive_tint_rgb, 0.28);
             let (fill, mode_used) = liquid_glass_brush(
                 target.insp,
-                14.0,
+                start_blur_sigma(14.0, cfg.blur_amount),
                 1.18,
                 col,
                 0.36 + 0.30 * (t as f32),
@@ -2148,7 +2178,7 @@ unsafe fn apply_surface_border_style(
             let col = crate::blend_adaptive_tint(base, cfg.adaptive_tint_rgb, 0.48);
             let (fill, mode_used) = liquid_glass_brush(
                 target.insp,
-                8.0,
+                start_blur_sigma(8.0, cfg.blur_amount),
                 1.25,
                 col,
                 0.14 + 0.30 * (t as f32),
@@ -3634,7 +3664,7 @@ unsafe fn apply_target_on_ui_thread(
                 }
             }
             StartTargetKind::PinnedHeader => {
-                if active && cfg.style == STYLE_BENTO {
+                if active && (cfg.style == STYLE_BENTO || cfg.hide_headers) {
                     if !props.collapsed_box.is_null() {
                         let _ =
                             do_set_value(target.do_iface, props.ui_visibility, props.collapsed_box);
@@ -3648,7 +3678,7 @@ unsafe fn apply_target_on_ui_thread(
                 }
             }
             StartTargetKind::PinnedCard => {
-                if active && cfg.style == STYLE_BENTO {
+                if active && (cfg.style == STYLE_BENTO || cfg.pinned_cards) {
                     let _ = set_solid_brush_dp(target.do_iface, props.panel_bg, 0x4408_0A10);
                     let _ =
                         set_solid_brush_dp(target.do_iface, props.grid_border_brush, 0x26FF_FFFF);
@@ -3724,7 +3754,7 @@ unsafe fn apply_target_on_ui_thread(
                             .restore(target.do_iface, props.ui_visibility, false);
                         target.vis_modified = false;
                     }
-                    if active && cfg.style == STYLE_BENTO {
+                    if active && (cfg.style == STYLE_BENTO || cfg.pinned_cards) {
                         let _ = set_solid_brush_dp(target.do_iface, props.panel_bg, 0x3C08_0A10);
                         let _ = set_solid_brush_dp(
                             target.do_iface,
@@ -3810,7 +3840,7 @@ unsafe fn apply_target_on_ui_thread(
                             .restore(target.do_iface, props.ui_visibility, false);
                         target.vis_modified = false;
                     }
-                    if active && cfg.style == STYLE_BENTO {
+                    if active && (cfg.style == STYLE_BENTO || cfg.pinned_cards) {
                         let _ = set_solid_brush_dp(target.do_iface, props.panel_bg, 0x4208_0A10);
                         let _ = set_solid_brush_dp(
                             target.do_iface,
@@ -5005,7 +5035,10 @@ mod tests {
     fn start_shared_state_matches_tap_dll_contract() {
         assert_eq!(std::mem::size_of::<StartTapSharedState>(), 128);
         assert_eq!(START_TAP_SHARED_MAGIC, 0x4C57_534D);
-        assert_eq!(START_TAP_SHARED_VERSION, 30);
+        assert_eq!(START_TAP_SHARED_VERSION, 31);
+        assert_eq!(start_blur_sigma(8.0, 0), 0.0);
+        assert_eq!(start_blur_sigma(8.0, 16), 8.0);
+        assert!(start_blur_sigma(8.0, 40) > 8.0);
     }
 
     #[test]

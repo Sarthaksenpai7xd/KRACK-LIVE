@@ -153,6 +153,10 @@ pub const BTN_TB_STYLE_BLUR: i32 = 919;
 pub const BTN_TB_STYLE_ACRYLIC: i32 = 920;
 pub const BTN_TB_STYLE_OPAQUE: i32 = 921;
 pub const CHK_TB_TRAY_MENUS: i32 = 922;
+pub const LBL_SM_BLUR: i32 = 923;
+pub const SLD_SM_BLUR: i32 = 924;
+pub const CHK_SM_PINNED_CARDS: i32 = 925;
+pub const CHK_SM_HIDE_HEADERS: i32 = 926;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -676,22 +680,26 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                 put(465 + index, Pane::Right, pad + index as f32 * (sm_style_w + 8.0), 34.0, sm_style_w, 48.0);
                 put(628 + index, Pane::Right, pad + index as f32 * (sm_style_w + 8.0), 90.0, sm_style_w, 48.0);
             }
-            put(468, Pane::Right, pad, 158.0, riw, 16.0);
-            put(469, Pane::Right, pad, 176.0, riw, 22.0);
+            put(468, Pane::Right, pad, 152.0, rhalf, 16.0);
+            put(469, Pane::Right, pad, 168.0, rhalf, 22.0);
+            put(LBL_SM_BLUR, Pane::Right, pad + rhalf + 14.0, 152.0, rhalf, 16.0);
+            put(SLD_SM_BLUR, Pane::Right, pad + rhalf + 14.0, 168.0, rhalf, 22.0);
             let sm_size_w = (riw - 18.0) / 4.0;
             for index in 0..3 {
-                put(470 + index, Pane::Right, pad + index as f32 * (sm_size_w + 6.0), 220.0, sm_size_w, 28.0);
+                put(470 + index, Pane::Right, pad + index as f32 * (sm_size_w + 6.0), 214.0, sm_size_w, 28.0);
             }
-            put(633, Pane::Right, pad + 3.0 * (sm_size_w + 6.0), 220.0, sm_size_w, 28.0);
-            put(473, Pane::Right, pad, 266.0, rhalf, 26.0);
-            put(474, Pane::Right, pad + rhalf + 14.0, 266.0, rhalf, 26.0);
-            put(475, Pane::Right, pad, 298.0, rhalf, 26.0);
-            put(476, Pane::Right, pad + rhalf + 14.0, 298.0, rhalf, 26.0);
-            put(477, Pane::Right, pad, 344.0, rhalf, 16.0);
-            put(478, Pane::Right, pad, 362.0, rhalf, 22.0);
-            put(631, Pane::Right, pad + rhalf + 14.0, 344.0, rhalf, 16.0);
-            put(632, Pane::Right, pad + rhalf + 14.0, 362.0, rhalf, 22.0);
-            scene.right_height = 406.0;
+            put(633, Pane::Right, pad + 3.0 * (sm_size_w + 6.0), 214.0, sm_size_w, 28.0);
+            put(473, Pane::Right, pad, 256.0, rhalf, 26.0);
+            put(474, Pane::Right, pad + rhalf + 14.0, 256.0, rhalf, 26.0);
+            put(475, Pane::Right, pad, 286.0, rhalf, 26.0);
+            put(476, Pane::Right, pad + rhalf + 14.0, 286.0, rhalf, 26.0);
+            put(CHK_SM_PINNED_CARDS, Pane::Right, pad, 316.0, rhalf, 26.0);
+            put(CHK_SM_HIDE_HEADERS, Pane::Right, pad + rhalf + 14.0, 316.0, rhalf, 26.0);
+            put(477, Pane::Right, pad, 358.0, rhalf, 16.0);
+            put(478, Pane::Right, pad, 376.0, rhalf, 22.0);
+            put(631, Pane::Right, pad + rhalf + 14.0, 358.0, rhalf, 16.0);
+            put(632, Pane::Right, pad + rhalf + 14.0, 376.0, rhalf, 22.0);
+            scene.right_height = 414.0;
         } else {
             // Taskbar (3x3 styles grid + translucency/behavior + corner roundness)
             let style_w = (riw - 16.0) / 3.0;

@@ -12195,7 +12195,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(TapSharedState, adaptive_frost), 112);
         assert_eq!(std::mem::offset_of!(TapSharedState, compact_height), 116);
         assert_eq!(std::mem::offset_of!(TapSharedState, bars), 128);
-        assert_eq!(start_menu::START_TAP_SHARED_VERSION, 30);
+        assert_eq!(start_menu::START_TAP_SHARED_VERSION, 31);
         assert_eq!(
             blend_adaptive_tint(0x000000, 0xFFFFFF, 0.78),
             0xC7C7C7

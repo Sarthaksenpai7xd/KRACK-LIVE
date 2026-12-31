@@ -37,6 +37,9 @@ pub struct StartMenuSettings {
     pub hide_footer: bool,
     pub win11_xaml_tap: bool,
     pub float_gap: u16,
+    pub blur_amount: u8,
+    pub pinned_cards: bool,
+    pub hide_headers: bool,
 }
 
 impl Default for StartMenuSettings {
@@ -53,6 +56,9 @@ impl Default for StartMenuSettings {
             hide_footer: false,
             win11_xaml_tap: true,
             float_gap: 0,
+            blur_amount: 16,
+            pinned_cards: false,
+            hide_headers: false,
         }
     }
 }
@@ -113,7 +119,10 @@ impl StartMenuSettings {
             .set("hide_search", self.hide_search)
             .set("hide_footer", self.hide_footer)
             .set("win11_xaml_tap", self.win11_xaml_tap)
-            .set("float_gap", f64::from(self.float_gap.min(24)));
+            .set("float_gap", f64::from(self.float_gap.min(24)))
+            .set("blur_amount", f64::from(self.blur_amount.min(40)))
+            .set("pinned_cards", self.pinned_cards)
+            .set("hide_headers", self.hide_headers);
         value
     }
 
@@ -133,6 +142,9 @@ impl StartMenuSettings {
                 "hide_footer",
                 "win11_xaml_tap",
                 "float_gap",
+                "blur_amount",
+                "pinned_cards",
+                "hide_headers",
             ],
         )?;
         let mut legacy_schema = false;
@@ -169,6 +181,10 @@ impl StartMenuSettings {
         parse_bool(value, "win11_xaml_tap", &mut out.win11_xaml_tap)?;
         out.float_gap =
             parse_u32_range(value, "float_gap", 0, 24, u32::from(out.float_gap))? as u16;
+        out.blur_amount =
+            parse_u32_range(value, "blur_amount", 0, 40, u32::from(out.blur_amount))? as u8;
+        parse_bool(value, "pinned_cards", &mut out.pinned_cards)?;
+        parse_bool(value, "hide_headers", &mut out.hide_headers)?;
         // Migrate the old Minimal preset, which hid the Start Menu footer (issue #58).
         if legacy_schema
             && out.size == "compact"
@@ -200,6 +216,9 @@ mod tests {
         assert!(!s.hide_search);
         assert!(!s.hide_footer);
         assert!(s.win11_xaml_tap);
+        assert_eq!(s.blur_amount, 16);
+        assert!(!s.pinned_cards);
+        assert!(!s.hide_headers);
 
         for (style, code) in [
             ("clear", 0),
@@ -232,9 +251,16 @@ mod tests {
         s.hide_search = true;
         s.hide_footer = true;
         s.float_gap = 12;
+        s.blur_amount = 32;
+        s.pinned_cards = true;
+        s.hide_headers = true;
 
         let parsed = StartMenuSettings::parse(&s.json()).unwrap();
         assert_eq!(parsed, s);
+
+        let mut bad_blur = s.json();
+        bad_blur.set("blur_amount", 41);
+        assert!(StartMenuSettings::parse(&bad_blur).is_err());
 
         let mut bad_gap = s.json();
         bad_gap.set("float_gap", 25);

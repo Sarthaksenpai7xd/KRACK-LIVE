@@ -12,14 +12,16 @@ use crate::layout::{
     BTN_TOPBAR_TRIGGER_BASE, CHK_EXP_COMPACT_TABS, CHK_EXP_DIVIDERS, CHK_EXP_ENABLED,
     CHK_EXP_SCROLL, CHK_PNL_CC, CHK_PNL_ENABLED, CHK_PNL_HIDE_FOCUS, CHK_PNL_HIDE_PIPS,
     CHK_PNL_HIDE_SCROLL, CHK_PNL_NOTIFS, CHK_PNL_TOASTS, CHK_REPLACE_UNCOMPRESSED,
-    CHK_TB_TRAY_MENUS, CHK_TOPBAR_FOCUS, CHK_WGT_AUTO_SNAP, CMB_LIB_AUTOROTATE, DESKTOP_TAB_EXPLORER,
+    CHK_SM_HIDE_HEADERS, CHK_SM_PINNED_CARDS, CHK_TB_TRAY_MENUS, CHK_TOPBAR_FOCUS,
+    CHK_WGT_AUTO_SNAP, CMB_LIB_AUTOROTATE, DESKTOP_TAB_EXPLORER,
     DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU, DESKTOP_TAB_TASKBAR, DESKTOP_TAB_TOP_BAR,
     DESKTOP_TAB_TOP_BAR_BEHAVIOR, EDT_TOPBAR_HIDE_APPS, EDT_TOPBAR_MOVE_APPS,
     INSPECTOR_TAB_PLAYBACK, LBL_EXP_BLUR, LBL_EXP_OPACITY, LBL_EXP_RADIUS, LBL_EXP_STATUS,
-    LBL_PNL_BLUR, LBL_PNL_OPACITY, LBL_PNL_RADIUS, LBL_PNL_STATUS, LBL_TOPBAR_APPS_TIP,
-    LBL_TOPBAR_DELAY, LBL_TOPBAR_POS_HINT, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP, PAGE_PREFERENCES,
-    PREFS_TAB_AUTOMATION, PREFS_TAB_GENERAL, SLD_EXP_BLUR, SLD_EXP_OPACITY, SLD_EXP_RADIUS,
-    SLD_PNL_BLUR, SLD_PNL_OPACITY, SLD_PNL_RADIUS, SLD_TOPBAR_DELAY, UPDATE_BUTTON,
+    LBL_PNL_BLUR, LBL_PNL_OPACITY, LBL_PNL_RADIUS, LBL_PNL_STATUS, LBL_SM_BLUR,
+    LBL_TOPBAR_APPS_TIP, LBL_TOPBAR_DELAY, LBL_TOPBAR_POS_HINT, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP,
+    PAGE_PREFERENCES, PREFS_TAB_AUTOMATION, PREFS_TAB_GENERAL, SLD_EXP_BLUR, SLD_EXP_OPACITY,
+    SLD_EXP_RADIUS, SLD_PNL_BLUR, SLD_PNL_OPACITY, SLD_PNL_RADIUS, SLD_SM_BLUR,
+    SLD_TOPBAR_DELAY, UPDATE_BUTTON,
     WGT_ACTIVE_ROW_HEIGHT, WGT_CATALOG_ROW_HEIGHT,
 };
 use crate::library::{Library, LIMIT};
@@ -1521,6 +1523,8 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "Obsidian", BTN_SM_STYLE_OBSIDIAN),
         (Kind::Label, "Surface tint · 0% (Crystal)", LBL_SM_OPACITY),
         (Kind::Slider, "", SLD_SM_OPACITY),
+        (Kind::Label, "Blur intensity · 16 px", LBL_SM_BLUR),
+        (Kind::Slider, "", SLD_SM_BLUR),
         (Kind::Button, "Compact", BTN_SM_SIZE_BASE),
         (Kind::Button, "Standard", BTN_SM_SIZE_BASE + 1),
         (Kind::Button, "Wide", BTN_SM_SIZE_BASE + 2),
@@ -1529,6 +1533,8 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "[x] Hide All Apps", CHK_SM_HIDE_ALL),
         (Kind::Button, "[ ] Hide search bar", CHK_SM_HIDE_SEARCH),
         (Kind::Button, "[ ] Hide power & account", CHK_SM_HIDE_FOOTER),
+        (Kind::Button, "[ ] Pinned tile cards", CHK_SM_PINNED_CARDS),
+        (Kind::Button, "[ ] Hide section headers", CHK_SM_HIDE_HEADERS),
         (Kind::Label, "Corner roundness · 28 px", LBL_SM_RADIUS),
         (Kind::Slider, "", SLD_SM_RADIUS),
         (Kind::Label, "Float gap · 0 px", LBL_SM_FLOAT_GAP),
@@ -1775,10 +1781,16 @@ impl App {
             widget.high = 44;
             widget.value = bar_height;
         }
+        let sm_blur = i32::from(self.start_menu.blur_amount.min(40));
         if let Some(widget) = self.control_mut(SLD_SM_OPACITY) {
             widget.low = 0;
             widget.high = 100;
             widget.value = sm_opacity;
+        }
+        if let Some(widget) = self.control_mut(SLD_SM_BLUR) {
+            widget.low = 0;
+            widget.high = 40;
+            widget.value = sm_blur;
         }
         if let Some(widget) = self.control_mut(SLD_SM_RADIUS) {
             widget.low = 0;
@@ -1956,6 +1968,7 @@ impl App {
             (BTN_SM_STYLE_FRAME, "Sharp wireframe Start Menu with crisp white border and matching Search"),
             (BTN_SM_STYLE_OBSIDIAN, "Matte pitch-black OLED monolith Start Menu and matching Search"),
             (SLD_SM_OPACITY, "Start Menu surface tint or opacity strength"),
+            (SLD_SM_BLUR, "Start Menu live backdrop Gaussian blur intensity in pixels"),
             (BTN_SM_SIZE_BASE, "Compact Start Menu panel width"),
             (BTN_SM_SIZE_BASE + 1, "Standard Start Menu panel width"),
             (BTN_SM_SIZE_BASE + 2, "Wide Start Menu panel width"),
@@ -1964,6 +1977,8 @@ impl App {
             (CHK_SM_HIDE_ALL, "Hide All Apps navigation button"),
             (CHK_SM_HIDE_SEARCH, "Hide Start Menu top search box"),
             (CHK_SM_HIDE_FOOTER, "Hide Start Menu bottom bar (Account, Places, and Power button)"),
+            (CHK_SM_PINNED_CARDS, "Wrap Pinned & Recommended sections in frosted card plates across any Start style"),
+            (CHK_SM_HIDE_HEADERS, "Hide Pinned and Recommended section titles for a cleaner layout"),
             (SLD_SM_RADIUS, "Start Menu frame corner roundness in pixels"),
             (SLD_SM_FLOAT_GAP, "Vertical lift gap above taskbar in pixels"),
             (TAB_WIDGETS, "Desktop Widgets catalog and live widget customization"),
@@ -3536,7 +3551,10 @@ impl App {
             CHK_SM_HIDE_ALL,
             CHK_SM_HIDE_SEARCH,
             CHK_SM_HIDE_FOOTER,
+            CHK_SM_PINNED_CARDS,
+            CHK_SM_HIDE_HEADERS,
             SLD_SM_OPACITY,
+            SLD_SM_BLUR,
             SLD_SM_RADIUS,
             SLD_SM_FLOAT_GAP,
         ] {
@@ -4215,6 +4233,13 @@ impl App {
         if let Some(widget) = self.control_mut(SLD_SM_OPACITY) {
             widget.value = i32::from(sm.opacity);
         }
+        if let Some(widget) = self.control_mut(SLD_SM_BLUR) {
+            widget.value = i32::from(sm.blur_amount.min(40));
+        }
+        self.set(
+            LBL_SM_BLUR,
+            &format!("Blur intensity · {} px", sm.blur_amount.min(40)),
+        );
         self.set(
             LBL_SM_OPACITY,
             &if sm.opacity == 0 {
@@ -4238,6 +4263,12 @@ impl App {
         }
         if let Some(widget) = self.control_mut(CHK_SM_HIDE_FOOTER) {
             widget.text = check_text(sm.hide_footer, "Hide power & account");
+        }
+        if let Some(widget) = self.control_mut(CHK_SM_PINNED_CARDS) {
+            widget.text = check_text(sm.pinned_cards, "Pinned tile cards");
+        }
+        if let Some(widget) = self.control_mut(CHK_SM_HIDE_HEADERS) {
+            widget.text = check_text(sm.hide_headers, "Hide section headers");
         }
         if let Some(widget) = self.control_mut(SLD_SM_RADIUS) {
             widget.value = i32::from(sm.corner_radius);
@@ -4868,6 +4899,9 @@ impl App {
         view.sm_hide_all_apps = self.start_menu.hide_all_apps;
         view.sm_hide_search = self.start_menu.hide_search;
         view.sm_hide_footer = self.start_menu.hide_footer;
+        view.sm_blur = self.start_menu.blur_amount;
+        view.sm_pinned_cards = self.start_menu.pinned_cards;
+        view.sm_hide_headers = self.start_menu.hide_headers;
         view.pnl_enabled = self.shell_panels.enabled;
         view.pnl_style = self.shell_panels.style.clone();
         view.pnl_cc_style = self.shell_panels.control_center_style.clone();
@@ -6682,9 +6716,12 @@ impl App {
             }
             return;
         }
-        if id == SLD_SM_OPACITY || id == SLD_SM_RADIUS || id == SLD_SM_FLOAT_GAP {
+        if matches!(id, SLD_SM_OPACITY | SLD_SM_BLUR | SLD_SM_RADIUS | SLD_SM_FLOAT_GAP) {
             if let Some(widget) = self.control(SLD_SM_OPACITY) {
                 self.start_menu.opacity = widget.value.clamp(0, 100) as u8;
+            }
+            if let Some(widget) = self.control(SLD_SM_BLUR) {
+                self.start_menu.blur_amount = widget.value.clamp(0, 40) as u8;
             }
             if let Some(widget) = self.control(SLD_SM_RADIUS) {
                 self.start_menu.corner_radius = widget.value.clamp(0, 28) as u16;
@@ -8440,7 +8477,12 @@ impl App {
         }
         if matches!(
             id,
-            CHK_SM_HIDE_REC | CHK_SM_HIDE_ALL | CHK_SM_HIDE_SEARCH | CHK_SM_HIDE_FOOTER
+            CHK_SM_HIDE_REC
+                | CHK_SM_HIDE_ALL
+                | CHK_SM_HIDE_SEARCH
+                | CHK_SM_HIDE_FOOTER
+                | CHK_SM_PINNED_CARDS
+                | CHK_SM_HIDE_HEADERS
         ) {
             match id {
                 CHK_SM_HIDE_REC => {
@@ -8454,6 +8496,12 @@ impl App {
                 }
                 CHK_SM_HIDE_FOOTER => {
                     self.start_menu.hide_footer = !self.start_menu.hide_footer;
+                }
+                CHK_SM_PINNED_CARDS => {
+                    self.start_menu.pinned_cards = !self.start_menu.pinned_cards;
+                }
+                CHK_SM_HIDE_HEADERS => {
+                    self.start_menu.hide_headers = !self.start_menu.hide_headers;
                 }
                 _ => {}
             }
@@ -11918,6 +11966,8 @@ mod wiring_tests {
             CHK_SM_HIDE_ALL,
             CHK_SM_HIDE_SEARCH,
             CHK_SM_HIDE_FOOTER,
+            CHK_SM_PINNED_CARDS,
+            CHK_SM_HIDE_HEADERS,
             CHK_PNL_ENABLED,
             BTN_PNL_RESTORE,
             BTN_PNL_STYLE_BASE,
@@ -12020,6 +12070,7 @@ mod wiring_tests {
             SLD_TOPBAR_HEIGHT,
             SLD_TOPBAR_DELAY,
             SLD_SM_OPACITY,
+            SLD_SM_BLUR,
             SLD_SM_RADIUS,
             SLD_SM_FLOAT_GAP,
             SLD_PNL_OPACITY,

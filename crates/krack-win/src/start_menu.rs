@@ -33,7 +33,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
 
 const START_TAP_SHARED_MAGIC: u32 = 0x4C57_534D; // 'LWSM'
-const START_TAP_SHARED_VERSION: u32 = 30;
+const START_TAP_SHARED_VERSION: u32 = 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TapHostTarget {
@@ -100,7 +100,10 @@ struct StartTapSharedState {
     float_gap: AtomicU32,
     adaptive_tint_rgb: AtomicU32,
     wallpaper_is_light: AtomicU32,
-    _reserved: [u32; 8],
+    blur_amount: AtomicU32,
+    pinned_cards: AtomicU32,
+    hide_headers: AtomicU32,
+    _reserved: [u32; 5],
 }
 const _: () = assert!(std::mem::size_of::<StartTapSharedState>() == 128);
 
@@ -118,6 +121,9 @@ struct StartTapConfigParams {
     float_gap: u32,
     adaptive_tint_rgb: u32,
     wallpaper_is_light: bool,
+    blur_amount: u32,
+    pinned_cards: bool,
+    hide_headers: bool,
 }
 
 impl StartTapConfigParams {
@@ -135,6 +141,9 @@ impl StartTapConfigParams {
             float_gap: u32::from(s.float_gap.min(24)),
             adaptive_tint_rgb: adaptive_tint_rgb & 0x00FF_FFFF,
             wallpaper_is_light,
+            blur_amount: u32::from(s.blur_amount.min(40)),
+            pinned_cards: s.pinned_cards,
+            hide_headers: s.hide_headers,
         }
     }
 }
@@ -644,6 +653,11 @@ impl StartMenuTapBridge {
                     .store(cfg.adaptive_tint_rgb & 0x00FF_FFFF, Ordering::Release);
                 s.wallpaper_is_light
                     .store(u32::from(cfg.wallpaper_is_light), Ordering::Release);
+                s.blur_amount.store(cfg.blur_amount, Ordering::Release);
+                s.pinned_cards
+                    .store(u32::from(cfg.pinned_cards), Ordering::Release);
+                s.hide_headers
+                    .store(u32::from(cfg.hide_headers), Ordering::Release);
                 s.seq.store(next_seq, Ordering::Release);
                 if !self.config_event.0.is_null() {
                     unsafe {
@@ -1323,7 +1337,7 @@ mod tests {
 
     #[test]
     fn start_shared_state_matches_tap_dll_contract() {
-        assert_eq!(START_TAP_SHARED_VERSION, 30);
+        assert_eq!(START_TAP_SHARED_VERSION, 31);
         assert_eq!(std::mem::size_of::<StartTapSharedState>(), 128);
         assert_eq!(std::mem::offset_of!(StartTapSharedState, shutdown), 48);
         assert_eq!(std::mem::offset_of!(StartTapSharedState, tap_attached), 52);
