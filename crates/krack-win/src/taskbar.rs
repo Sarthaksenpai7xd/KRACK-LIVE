@@ -2321,9 +2321,29 @@ pub(crate) fn win32_accent_policy_with_transparency(
     build: u32,
     transparency_enabled: bool,
 ) -> (u32, u32, u32) {
+    win32_accent_policy_with_options(
+        style,
+        opacity,
+        light_theme,
+        build,
+        transparency_enabled,
+        false,
+    )
+}
+
+/// Variant of `win32_accent_policy_with_transparency` that also forces
+/// `ACCENT_ENABLE_TRANSPARENTGRADIENT` on Windows 10 floating acrylic bars where `SetWindowRgn` is used.
+pub(crate) fn win32_accent_policy_with_options(
+    style: &str,
+    opacity: u8,
+    light_theme: bool,
+    build: u32,
+    transparency_enabled: bool,
+    floating: bool,
+) -> (u32, u32, u32) {
     let acrylic_supported = build >= 17134;
     let is_win10 = build < 22000;
-    let translucent_fallback = is_win10 && !transparency_enabled;
+    let translucent_fallback = is_win10 && (!transparency_enabled || floating);
     let pct = opacity.min(100);
     let glass_policy = |rgb: u32, alpha: u8| -> (u32, u32, u32) {
         if translucent_fallback {
@@ -2406,6 +2426,9 @@ pub(crate) fn win32_floating_params(
     settings: &TaskbarSettings,
     build: u32,
 ) -> (bool, u16, u16, u16) {
+    if build < 22000 && !settings.floating {
+        return (false, 0, 0, 0);
+    }
     let clamp_mx = |mx: u16| -> u16 {
         if build < 22000 {
             mx.min(4)
@@ -2873,18 +2896,19 @@ impl TaskbarController {
             if index == 0 {
                 primary_style = style.to_string();
             }
-            let (accent_state, accent_flags, abgr) = win32_accent_policy_with_transparency(
-                style,
-                settings.opacity,
-                light_theme,
-                build,
-                transparency_enabled,
-            );
             let dpi = dpi_for_window(bar.hwnd);
             let w = bar.rect.right - bar.rect.left;
             let h = bar.rect.bottom - bar.rect.top;
             let (bar_floating, rgn_mx, rgn_my, rgn_radius) =
                 win32_floating_params(style, settings, build);
+            let (accent_state, accent_flags, abgr) = win32_accent_policy_with_options(
+                style,
+                settings.opacity,
+                light_theme,
+                build,
+                transparency_enabled,
+                bar_floating,
+            );
             let rgn_sig = if bar_floating {
                 (true, rgn_mx, rgn_my, rgn_radius, w, h, dpi)
             } else {
@@ -3442,6 +3466,22 @@ mod tests {
         assert_eq!(win32_floating_params("clear", &s, 19045), (false, 0, 0, 0));
         assert_eq!(win32_floating_params("shelf", &s, 19045), (false, 0, 0, 0));
 
+        // On Windows 10, SetWindowRgn is removed for all non-floating taskbars.
+        for non_float_style in ["pill", "islands", "prism", "dock", "rail", "frame", "notch"] {
+            assert_eq!(
+                win32_floating_params(non_float_style, &s, 19045),
+                (false, 0, 0, 0),
+                "non-floating Win10 style {non_float_style} must not set SetWindowRgn"
+            );
+        }
+
+        // On Windows 11 fallback, custom style regions work as configured.
+        let (pf11, pmx11, _, _) = win32_floating_params("pill", &s, 26100);
+        assert!(pf11);
+        assert_eq!(pmx11, 12);
+
+        // When floating IS enabled on Windows 10, margins stay clamped and styles differentiate.
+        s.floating = true;
         let (pf, pmx, pmy, pr) = win32_floating_params("pill", &s, 19045);
         let (isf, ismx, ismy, isr) = win32_floating_params("islands", &s, 19045);
         let (prf, prmx, prmy, prr) = win32_floating_params("prism", &s, 19045);
@@ -3455,14 +3495,23 @@ mod tests {
         assert_eq!((ismy, isr), (4, 14));
         assert_eq!((prmy, prr), (4, 10));
         assert_eq!((dkr, frr, ncr), (16, 4, 14));
-
-        // On Windows 11 fallback, larger horizontal margin is preserved.
-        let (pf11, pmx11, _, _) = win32_floating_params("pill", &s, 26100);
-        assert!(pf11);
-        assert_eq!(pmx11, 12);
-
-        s.floating = true;
         assert_eq!(win32_floating_params("clear", &s, 19045), (true, 4, 4, 12));
+
+        // Floating Win10 acrylic bars use ACCENT_ENABLE_TRANSPARENTGRADIENT instead of ACRYLICBLURBEHIND.
+        for style in ["dock", "tiles", "islands", "shelf", "notch", "pill", "acrylic"] {
+            let (st_float, fl_float, c_float) =
+                win32_accent_policy_with_options(style, 50, false, 19045, true, true);
+            assert_eq!(st_float, ACCENT_ENABLE_TRANSPARENTGRADIENT, "win10 floating {style}");
+            assert_eq!(fl_float, 2);
+            assert!((c_float >> 24) >= 1);
+            assert!(
+                matches!(
+                    win32_accent_policy_with_options(style, 50, false, 19045, true, false).0,
+                    ACCENT_ENABLE_ACRYLICBLURBEHIND
+                ),
+                "non-floating win10 {style} keeps acrylic"
+            );
+        }
     }
 
     #[test]
