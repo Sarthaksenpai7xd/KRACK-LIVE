@@ -3,7 +3,7 @@
 //! Countdown, Life Progress, BCD Clock, Solar/Lunar, LRC Lyrics, GitHub Heatmap, FX Rates)
 //! for Desktop Widgets. Zero Windows API usage.
 
-use crate::config::{field, keys};
+use crate::config::field;
 use crate::json::Json;
 use crate::{Error, Result};
 
@@ -211,16 +211,34 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
     },
 ];
 
+/// Maps historical or hyphenated widget slugs to their current canonical slug.
+pub fn canonical_widget_slug(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_start_matches('#');
+    match trimmed {
+        "mond-clock" => "mond_clock",
+        "mond-vertical-clock" | "vertical_clock" | "mond_vertical" => "mond_vertical_clock",
+        "word-clock" => "word_clock",
+        "sparkline" | "system_sparkline" | "stats_sparkline" => "sparkline_graph",
+        "net_speed" | "network_speed" => "net_speed_ping",
+        "hardware_spec" | "hw_spec" | "sys_info" => "hw_spec_card",
+        "system_stats" | "stats" => "stats_bars",
+        "top_processes" | "processes" => "process_monitor",
+        "github" | "github_contributions" => "github_heatmap",
+        "cpu_cores" | "core_matrix" => "cpu_core_grid",
+        other => other,
+    }
+}
+
 pub fn find_catalog(id_or_slug: &str) -> Option<&'static WidgetCatalogEntry> {
-    let trimmed = id_or_slug.trim().trim_start_matches('#');
-    if let Ok(num) = trimmed.parse::<u8>() {
+    let canonical = canonical_widget_slug(id_or_slug);
+    if let Ok(num) = canonical.parse::<u8>() {
         if let Some(found) = WIDGET_CATALOG.iter().find(|e| e.number == num) {
             return Some(found);
         }
     }
     WIDGET_CATALOG
         .iter()
-        .find(|e| e.slug.eq_ignore_ascii_case(trimmed))
+        .find(|e| e.slug.eq_ignore_ascii_case(canonical))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,26 +497,9 @@ impl WidgetInstance {
     }
 
     pub fn parse(value: &Json) -> Result<Self> {
-        keys(
-            value,
-            &[
-                "uid",
-                "kind",
-                "enabled",
-                "locked",
-                "auto_snap",
-                "x",
-                "y",
-                "monitor",
-                "scale_pct",
-                "opacity_pct",
-                "surface",
-                "accent_rgb",
-                "text_mode",
-                "visibility",
-                "param",
-            ],
-        )?;
+        if !value.is_object() {
+            return Err(Error::new("expected widget object"));
+        }
         let kind_raw = field(value, "kind", "")?;
         let entry = find_catalog(&kind_raw)
             .ok_or_else(|| Error::new(format!("unknown widget kind: {kind_raw}")))?;
@@ -736,7 +737,9 @@ impl WidgetsSettings {
     }
 
     pub fn parse(value: &Json) -> Result<Self> {
-        keys(value, &["schema", "enabled", "global_locked", "widgets"])?;
+        if !value.is_object() {
+            return Err(Error::new("expected widgets object"));
+        }
         if let Some(schema) = value.get("schema").and_then(Json::as_f64) {
             if schema != 1.0 {
                 return Err(Error::new("unsupported widgets schema"));
@@ -761,24 +764,40 @@ impl WidgetsSettings {
                 return Err(Error::new("too many desktop widgets"));
             }
             out.widgets.clear();
-            let mut seen_uids = std::collections::BTreeSet::new();
-            for item in list {
-                // Gracefully drop legacy widget kinds removed during catalog slimming.
-                if let Some(kind_str) = item.get("kind").and_then(Json::as_str) {
-                    if !kind_str.trim().is_empty() && find_catalog(kind_str).is_none() {
-                        continue;
-                    }
-                }
-                let mut w = WidgetInstance::parse(item)?;
-                if !seen_uids.insert(w.uid.clone()) {
-                    w.uid = out.next_uid(&w.kind);
-                    seen_uids.insert(w.uid.clone());
-                }
-                out.widgets.push(w);
-            }
+            parse_widget_list_into(list, &mut out.widgets)?;
         }
         Ok(out)
     }
+}
+
+fn next_unique_uid(seen_uids: &std::collections::BTreeSet<String>, slug: &str) -> String {
+    for idx in 1..=999u32 {
+        let candidate = format!("{slug}_{idx}");
+        if !seen_uids.contains(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{slug}_x")
+}
+
+fn parse_widget_list_into(list: &[Json], out: &mut Vec<WidgetInstance>) -> Result<()> {
+    let mut seen_uids = std::collections::BTreeSet::new();
+    for item in list {
+        // Gracefully skip removed or unknown widget kinds across upgrades.
+        let Some(kind_str) = item.get("kind").and_then(Json::as_str) else {
+            continue;
+        };
+        if kind_str.trim().is_empty() || find_catalog(kind_str).is_none() {
+            continue;
+        }
+        let mut w = WidgetInstance::parse(item)?;
+        if !seen_uids.insert(w.uid.clone()) {
+            w.uid = next_unique_uid(&seen_uids, &w.kind);
+            seen_uids.insert(w.uid.clone());
+        }
+        out.push(w);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -800,7 +819,9 @@ impl WidgetPreset {
     }
 
     pub fn parse(value: &Json) -> Result<Self> {
-        keys(value, &["name", "widgets"])?;
+        if !value.is_object() {
+            return Err(Error::new("expected widget preset object"));
+        }
         let name = field(value, "name", "")?.trim().to_string();
         if name.is_empty() || name.len() > 64 {
             return Err(Error::new("invalid widget preset name"));
@@ -810,9 +831,7 @@ impl WidgetPreset {
             if arr.len() > MAX_WIDGETS {
                 return Err(Error::new("too many widgets in preset"));
             }
-            for item in arr {
-                widgets.push(WidgetInstance::parse(item)?);
-            }
+            parse_widget_list_into(arr, &mut widgets)?;
         }
         Ok(Self { name, widgets })
     }
@@ -836,7 +855,9 @@ impl WidgetPresetStore {
     }
 
     pub fn parse(value: &Json) -> Result<Self> {
-        keys(value, &["schema", "presets"])?;
+        if !value.is_object() {
+            return Err(Error::new("expected widget preset store object"));
+        }
         let mut presets = Vec::new();
         if let Some(arr) = value.get("presets").and_then(Json::as_array) {
             for item in arr.iter().take(MAX_WIDGET_PRESETS) {
@@ -2144,5 +2165,47 @@ mod tests {
         );
         assert_eq!((r_free.x, r_free.y), (640, 640));
         assert!(!r_free.snapped_x && !r_free.snapped_y && r_free.guides.is_empty());
+    }
+
+    #[test]
+    fn widget_preset_and_instance_tolerate_legacy_keys_and_removed_kinds() {
+        let raw_store = Json::parse(
+            r#"{
+                "schema": 1,
+                "retired_store_key": "ignored",
+                "presets": [
+                    {
+                        "name": "LegacySetup",
+                        "retired_preset_key": 42,
+                        "widgets": [
+                            {"uid": "rm_1", "kind": "rainmeter_custom", "x": 10, "y": 10, "skin": "Mond"},
+                            {"uid": "old_1", "kind": "mond-vertical-clock", "x": 40, "y": 60, "retired_field": "abc"}
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let store = WidgetPresetStore::parse(&raw_store).unwrap();
+        assert_eq!(store.presets.len(), 1);
+        assert_eq!(store.presets[0].widgets.len(), 1);
+        assert_eq!(store.presets[0].widgets[0].kind, "mond_vertical_clock");
+
+        let raw_widgets = Json::parse(
+            r#"{
+                "schema": 1,
+                "enabled": true,
+                "retired_root_flag": true,
+                "widgets": [
+                    {"uid": "removed_1", "kind": "old_deleted_widget", "x": 0, "y": 0},
+                    {"uid": "clk_1", "kind": "mond-clock", "x": 100, "y": 40, "legacy_blur_radius": 9}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let settings = WidgetsSettings::parse(&raw_widgets).unwrap();
+        assert_eq!(settings.widgets.len(), 1);
+        assert_eq!(settings.widgets[0].kind, "mond_clock");
+        assert_eq!(settings.widgets[0].x, 100);
     }
 }
