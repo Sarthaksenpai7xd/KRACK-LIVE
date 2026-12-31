@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 43;
+pub const TAP_SHARED_VERSION: u32 = 49;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -125,6 +125,11 @@ pub(crate) const IID_IUI_ELEMENT_STATICS: GUID =
     GUID::from_u128(0x58D3573B_F52C_45BE_988B_A5869564873C);
 pub(crate) const IID_IFRAMEWORK_ELEMENT: GUID =
     GUID::from_u128(0xA391D09B_4A99_4B7C_9D8D_6FA5D01F6FBF);
+// Verified against Windows SDK 10.0.26100.0 windows.ui.xaml.h:13061-13077
+// ABI: IInspectable (0..=5), get_RequestedTheme (6), put_RequestedTheme (7).
+const IID_IFRAMEWORK_ELEMENT2: GUID = GUID::from_u128(0xF19104BE_422A_4904_A52F_EE72010429E5);
+const ELEMENT_THEME_LIGHT: i32 = 1;
+const ELEMENT_THEME_DARK: i32 = 2;
 pub(crate) const IID_IFRAMEWORK_ELEMENT_STATICS: GUID =
     GUID::from_u128(0x48383032_FBEB_4F8A_AED2_EE21FB27A57B);
 const IID_ISHAPE_STATICS: GUID = GUID::from_u128(0x1D7B4C55_9DF3_48DC_9194_9D306FAA6089);
@@ -934,9 +939,8 @@ fn is_start_button_owner(elem_type: &str, elem_name: &str) -> bool {
 
 fn is_task_button_owner(elem_type: &str, elem_name: &str) -> bool {
     elem_type.eq_ignore_ascii_case("Taskbar.TaskListButton")
-        || elem_type.eq_ignore_ascii_case("Taskbar.ExperienceToggleButton")
         || elem_name.eq_ignore_ascii_case("TaskListButton")
-        || elem_name.eq_ignore_ascii_case("LaunchListButton")
+        || is_start_button_owner(elem_type, elem_name)
 }
 
 fn classify_target(elem_type: &str, elem_name: &str) -> Option<TargetKind> {
@@ -2262,6 +2266,7 @@ const PROP_OPACITY: u8 = 2;
 const PROP_VISIBILITY: u8 = 3;
 const PROP_PANEL_BG: u8 = 4;
 const PROP_BORDER_BG: u8 = 5;
+const PROP_BORDER_BRUSH: u8 = 6;
 
 #[repr(C)]
 struct PropChangedCb {
@@ -2370,6 +2375,7 @@ unsafe extern "system" fn pcb_invoke(
             PROP_VISIBILITY => props.ui_visibility,
             PROP_PANEL_BG => props.panel_bg,
             PROP_BORDER_BG => props.border_bg,
+            PROP_BORDER_BRUSH => props.border_brush,
             _ => std::ptr::null_mut(),
         };
         let target = state.targets.get(&key)?;
@@ -2408,6 +2414,10 @@ unsafe extern "system" fn pcb_invoke(
                         PROP_PANEL_BG | PROP_BORDER_BG => {
                             target.orig_bg.captured && target.orig_bg.local_unset
                         }
+                        PROP_BORDER_BRUSH => {
+                            target.orig_border_brush.captured
+                                && target.orig_border_brush.local_unset
+                        }
                         _ => false,
                     }
                     && !snap.local_unset;
@@ -2417,6 +2427,7 @@ unsafe extern "system" fn pcb_invoke(
                         PROP_OPACITY => Some(target.orig_opacity.replace(snap)),
                         PROP_VISIBILITY => Some(target.orig_visibility.replace(snap)),
                         PROP_PANEL_BG | PROP_BORDER_BG => Some(target.orig_bg.replace(snap)),
+                        PROP_BORDER_BRUSH => Some(target.orig_border_brush.replace(snap)),
                         _ => Some(snap),
                     };
                 } else {
@@ -3989,6 +4000,9 @@ struct TrackedTarget {
     frame_modified: bool,
     tile_modified: bool,
     capsule_inset_modified: bool,
+    theme_modified: bool,
+    orig_requested_theme: Option<i32>,
+    orig_tray_requested_theme: Option<i32>,
     bar_hwnd: isize,
     last_handle: u64,
     island_rect: Option<(u32, u32)>,
@@ -5744,6 +5758,9 @@ unsafe fn register_target_on_ui_thread(
         frame_modified: false,
         tile_modified: false,
         capsule_inset_modified: false,
+        theme_modified: false,
+        orig_requested_theme: None,
+        orig_tray_requested_theme: None,
         bar_hwnd,
         last_handle: handle,
         island_rect: None,
@@ -5921,7 +5938,17 @@ fn target_kind_is_styled(kind: TargetKind, cfg: &TapConfigSnapshot) -> bool {
         TargetKind::BgFill | TargetKind::BgStroke => true,
         TargetKind::SystemTrayGrid => matches!(mode, TAP_MODE_ISLANDS | TAP_MODE_SHELF),
         TargetKind::TrayTile => mode == TAP_MODE_TILES,
-        TargetKind::TaskButtonBg | TargetKind::RunningIndicator => matches!(
+        TargetKind::TaskButtonBg => matches!(
+            mode,
+            TAP_MODE_CLEAR
+                | TAP_MODE_SOLID
+                | TAP_MODE_TILES
+                | TAP_MODE_ISLANDS
+                | TAP_MODE_SHELF
+                | TAP_MODE_DOCK
+                | TAP_MODE_NOTCH
+        ),
+        TargetKind::RunningIndicator => matches!(
             mode,
             TAP_MODE_TILES | TAP_MODE_ISLANDS | TAP_MODE_SHELF | TAP_MODE_DOCK | TAP_MODE_NOTCH
         ),
@@ -8104,7 +8131,11 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                 | TargetKind::OverflowFlyout => {
                     watch(panel_bg, PROP_PANEL_BG);
                 }
-                TargetKind::TaskButtonBg | TargetKind::TrayInnerBg | TargetKind::SearchPillBg => {
+                TargetKind::TaskButtonBg => {
+                    watch(border_bg, PROP_BORDER_BG);
+                    watch(border_brush, PROP_BORDER_BRUSH);
+                }
+                TargetKind::TrayInnerBg | TargetKind::SearchPillBg => {
                     watch(border_bg, PROP_BORDER_BG);
                 }
                 TargetKind::RunningIndicator => {
@@ -8443,6 +8474,38 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     target.orig_width.restore(target.do_iface, fe_width, false);
                     target.frame_modified = false;
                 }
+                let eff_mode = resolve_effective_mode(cfg.mode);
+                if active {
+                    if target.orig_requested_theme.is_none() {
+                        target.orig_requested_theme = fe2_get_requested_theme(target.insp);
+                    }
+                    let frame_theme = desired_taskbar_element_theme(eff_mode, cfg);
+                    let mut themed = fe2_put_requested_theme(target.insp, frame_theme);
+                    let sib_tray = find_sibling_system_tray_frame(vth_statics, target.insp);
+                    if !sib_tray.is_null() {
+                        if target.orig_tray_requested_theme.is_none() {
+                            target.orig_tray_requested_theme = fe2_get_requested_theme(sib_tray);
+                        }
+                        themed |= fe2_put_requested_theme(
+                            sib_tray,
+                            desired_tray_element_theme(eff_mode, cfg),
+                        );
+                        com_release(sib_tray);
+                    }
+                    target.theme_modified |= themed;
+                } else if target.theme_modified {
+                    if let Some(prev) = target.orig_requested_theme {
+                        let _ = fe2_put_requested_theme(target.insp, prev);
+                    }
+                    if let Some(prev_tray) = target.orig_tray_requested_theme {
+                        let sib_tray = find_sibling_system_tray_frame(vth_statics, target.insp);
+                        if !sib_tray.is_null() {
+                            let _ = fe2_put_requested_theme(sib_tray, prev_tray);
+                            com_release(sib_tray);
+                        }
+                    }
+                    target.theme_modified = false;
+                }
             }
             TargetKind::RootGrid => {
                 // Keep RootGrid untouched so Taskbar.TaskbarFrame.SystemTrayExtent never enters E_LAYOUTCYCLE (0x800F1000).
@@ -8738,15 +8801,17 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
             }
             TargetKind::TaskButtonBg => {
                 let effective_mode = resolve_effective_mode(cfg.mode);
-                let want_app_tile = active && effective_mode == TAP_MODE_TILES;
-                let want_capsule_inset = active
+                let want_transparent_btn =
+                    active && target_kind_is_styled(TargetKind::TaskButtonBg, cfg);
+                let want_app_tile = want_transparent_btn && effective_mode == TAP_MODE_TILES;
+                let want_capsule_inset = want_transparent_btn
                     && matches!(
                         effective_mode,
                         TAP_MODE_ISLANDS | TAP_MODE_SHELF | TAP_MODE_DOCK | TAP_MODE_NOTCH
                     );
-                if want_app_tile {
-                    // Transparentize native border using type-matched brushes so VisualStateManager
-                    // hover Storyboards never throw 0x800F1000 while our frosted GPU tiles shine through.
+                if want_transparent_btn {
+                    // Transparentize native Background/BorderBrush across all custom modes so
+                    // hover and active orbs stay hidden on both icons and the Start button.
                     let _ = set_type_matched_brush_dp(
                         target.do_iface,
                         border_bg,
@@ -8770,52 +8835,50 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                         0,
                         0,
                     );
-                    set_corner_radius_dp(
-                        target.do_iface,
-                        border_corner_radius,
-                        border_corner_radius,
-                        9,
-                    );
-                    set_boxed_thickness_dp(
-                        target.do_iface,
-                        fe_margin,
-                        border_thickness,
-                        2,
-                        5,
-                        2,
-                        5,
-                    );
                     target.tile_modified = true;
-                    target.capsule_inset_modified = false;
-                } else if want_capsule_inset {
-                    if target.tile_modified {
-                        target.orig_bg.restore(target.do_iface, border_bg, false);
-                        target
-                            .orig_border_brush
-                            .restore(target.do_iface, border_brush, false);
-                        target.orig_border_thickness.restore(
+                    if want_app_tile {
+                        set_corner_radius_dp(
                             target.do_iface,
-                            border_thickness,
-                            false,
+                            border_corner_radius,
+                            border_corner_radius,
+                            9,
                         );
-                        target.tile_modified = false;
+                        set_boxed_thickness_dp(
+                            target.do_iface,
+                            fe_margin,
+                            border_thickness,
+                            2,
+                            5,
+                            2,
+                            5,
+                        );
+                        target.capsule_inset_modified = false;
+                    } else if want_capsule_inset {
+                        set_corner_radius_dp(
+                            target.do_iface,
+                            border_corner_radius,
+                            border_corner_radius,
+                            12,
+                        );
+                        set_boxed_thickness_dp(
+                            target.do_iface,
+                            fe_margin,
+                            border_thickness,
+                            3,
+                            6,
+                            3,
+                            6,
+                        );
+                        target.capsule_inset_modified = true;
+                    } else if target.capsule_inset_modified {
+                        target
+                            .orig_corner_radius
+                            .restore(target.do_iface, border_corner_radius, false);
+                        target
+                            .orig_margin
+                            .restore(target.do_iface, fe_margin, false);
+                        target.capsule_inset_modified = false;
                     }
-                    set_corner_radius_dp(
-                        target.do_iface,
-                        border_corner_radius,
-                        border_corner_radius,
-                        12,
-                    );
-                    set_boxed_thickness_dp(
-                        target.do_iface,
-                        fe_margin,
-                        border_thickness,
-                        3,
-                        6,
-                        3,
-                        6,
-                    );
-                    target.capsule_inset_modified = true;
                 } else if target.tile_modified || target.capsule_inset_modified {
                     if target.tile_modified {
                         target.orig_bg.restore(target.do_iface, border_bg, false);
@@ -9508,6 +9571,117 @@ unsafe fn walk_roots_for_taskbar_on_ui_thread(ctx: &Arc<TapContext>) {
     }
 }
 
+#[inline]
+fn argb_luma(argb: u32) -> u32 {
+    let r = (argb >> 16) & 0xFF;
+    let g = (argb >> 8) & 0xFF;
+    let b = argb & 0xFF;
+    (r * 299 + g * 587 + b * 114) / 1000
+}
+
+fn desired_taskbar_element_theme(effective_mode: u32, cfg: &TapConfigSnapshot) -> i32 {
+    match effective_mode {
+        TAP_MODE_CLEAR => {
+            if (cfg.tint_argb >> 24) >= 0x80 {
+                if argb_luma(cfg.tint_argb) >= 140 {
+                    ELEMENT_THEME_LIGHT
+                } else {
+                    ELEMENT_THEME_DARK
+                }
+            } else if cfg.wallpaper_is_light {
+                ELEMENT_THEME_LIGHT
+            } else {
+                ELEMENT_THEME_DARK
+            }
+        }
+        TAP_MODE_SOLID => {
+            if argb_luma(cfg.tint_argb) >= 140 {
+                ELEMENT_THEME_LIGHT
+            } else {
+                ELEMENT_THEME_DARK
+            }
+        }
+        TAP_MODE_TILES => {
+            if cfg.adaptive_frost && cfg.wallpaper_is_light {
+                ELEMENT_THEME_LIGHT
+            } else {
+                ELEMENT_THEME_DARK
+            }
+        }
+        _ => ELEMENT_THEME_DARK,
+    }
+}
+
+fn desired_tray_element_theme(effective_mode: u32, cfg: &TapConfigSnapshot) -> i32 {
+    if effective_mode == TAP_MODE_NOTCH {
+        if cfg.wallpaper_is_light {
+            ELEMENT_THEME_LIGHT
+        } else {
+            ELEMENT_THEME_DARK
+        }
+    } else {
+        desired_taskbar_element_theme(effective_mode, cfg)
+    }
+}
+
+unsafe fn fe2_get_requested_theme(obj: *mut c_void) -> Option<i32> {
+    let fe2 = com_qi(obj, &IID_IFRAMEWORK_ELEMENT2);
+    if fe2.is_null() {
+        return None;
+    }
+    type GetThemeFn = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
+    let get_fn: GetThemeFn = vtable_slot(fe2, 6);
+    let mut theme = 0i32;
+    let hr = get_fn(fe2, &mut theme);
+    com_release(fe2);
+    if hr.is_ok() { Some(theme) } else { None }
+}
+
+unsafe fn fe2_put_requested_theme(obj: *mut c_void, theme: i32) -> bool {
+    let fe2 = com_qi(obj, &IID_IFRAMEWORK_ELEMENT2);
+    if fe2.is_null() {
+        return false;
+    }
+    type PutThemeFn = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
+    let put_fn: PutThemeFn = vtable_slot(fe2, 7);
+    let hr = put_fn(fe2, theme);
+    com_release(fe2);
+    hr.is_ok()
+}
+
+unsafe fn find_sibling_system_tray_frame(
+    vth_statics: *mut c_void,
+    frame_insp: *mut c_void,
+) -> *mut c_void {
+    if vth_statics.is_null() || frame_insp.is_null() {
+        return std::ptr::null_mut();
+    }
+    let frame_do = com_qi(frame_insp, &IID_IDEPENDENCY_OBJECT);
+    if frame_do.is_null() {
+        return std::ptr::null_mut();
+    }
+    let parent_grid = vth_get_parent(vth_statics, frame_do);
+    com_release(frame_do);
+    if parent_grid.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut found = std::ptr::null_mut();
+    let count = vth_get_children_count(vth_statics, parent_grid).min(16);
+    for i in 0..count {
+        let sib = vth_get_child(vth_statics, parent_grid, i);
+        if !sib.is_null() {
+            let s_type = insp_get_class_name(sib);
+            if s_type.eq_ignore_ascii_case("SystemTray.SystemTrayFrame") {
+                found = sib;
+                break;
+            }
+            com_release(sib);
+        }
+    }
+    com_release(parent_grid);
+    found
+}
+
 unsafe fn walk_taskbar_frame_descendants(ctx: &Arc<TapContext>, frame_insp: *mut c_void) {
     walk_subtree_for_targets(ctx, frame_insp, 600, 12, false);
     // Also inspect sibling SystemTray.SystemTrayFrame under the parent Grid of TaskbarFrame.
@@ -9518,26 +9692,10 @@ unsafe fn walk_taskbar_frame_descendants(ctx: &Arc<TapContext>, frame_insp: *mut
             .map(|p| p.vth_statics)
             .unwrap_or(std::ptr::null_mut())
     });
-    if !vth_statics.is_null() && !frame_insp.is_null() {
-        let frame_do = com_qi(frame_insp, &IID_IDEPENDENCY_OBJECT);
-        if !frame_do.is_null() {
-            let parent_grid = vth_get_parent(vth_statics, frame_do);
-            com_release(frame_do);
-            if !parent_grid.is_null() {
-                let count = vth_get_children_count(vth_statics, parent_grid).min(16);
-                for i in 0..count {
-                    let sib = vth_get_child(vth_statics, parent_grid, i);
-                    if !sib.is_null() {
-                        let s_type = insp_get_class_name(sib);
-                        if s_type.eq_ignore_ascii_case("SystemTray.SystemTrayFrame") {
-                            walk_subtree_for_targets(ctx, sib, 256, 10, true);
-                        }
-                        com_release(sib);
-                    }
-                }
-                com_release(parent_grid);
-            }
-        }
+    let sib = find_sibling_system_tray_frame(vth_statics, frame_insp);
+    if !sib.is_null() {
+        walk_subtree_for_targets(ctx, sib, 256, 10, true);
+        com_release(sib);
     }
 }
 
@@ -11682,6 +11840,14 @@ mod tests {
         );
 
         assert!(reg
+            .record_add(40, 49, "Taskbar.StartButton", "StartButton")
+            .is_none());
+        assert_eq!(
+            reg.record_add(49, 50, "Windows.UI.Xaml.Controls.Border", "BackgroundElement"),
+            Some(TargetKind::TaskButtonBg)
+        );
+
+        assert!(reg
             .record_add(40, 60, "Taskbar.TaskbarExtensionElement", "")
             .is_none());
         assert!(reg
@@ -11764,7 +11930,7 @@ mod tests {
             Some(TargetKind::OverflowFlyout)
         );
 
-        assert_eq!(reg.targets.len(), 13);
+        assert_eq!(reg.targets.len(), 14);
     }
 
     #[test]
@@ -11828,7 +11994,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 43);
+        assert_eq!(TAP_SHARED_VERSION, 49);
         assert_eq!(TAP_SHARED_SIZE, 528);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);
         assert_eq!(std::mem::offset_of!(TapSharedState, metrics_seq), 100);
@@ -12096,7 +12262,7 @@ mod tests {
         assert!(!target_kind_is_styled(TargetKind::SystemTrayGrid, &cfg));
         assert!(target_kind_is_styled(TargetKind::TrayInnerBg, &cfg));
         assert!(!target_kind_is_styled(TargetKind::SearchPillBg, &cfg));
-        assert!(!target_kind_is_styled(TargetKind::TaskButtonBg, &cfg));
+        assert!(target_kind_is_styled(TargetKind::TaskButtonBg, &cfg));
 
         cfg.mode = TAP_MODE_SHELF;
         assert!(target_kind_is_styled(TargetKind::BgFill, &cfg));
@@ -12448,5 +12614,39 @@ mod tests {
             assert!(super::is_modifying());
         }
         assert!(!super::is_modifying());
+    }
+
+    #[test]
+    fn requested_theme_keeps_contrast_readable_on_light_and_dark_wallpapers() {
+        let mut cfg = TapConfigSnapshot {
+            enabled: true,
+            adaptive_frost: true,
+            ..TapConfigSnapshot::default()
+        };
+
+        // Clear tracks wallpaper lightness (Light=dark glyphs on white wallpaper; Dark=light glyphs on dark).
+        cfg.wallpaper_is_light = true;
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_CLEAR, &cfg), ELEMENT_THEME_LIGHT);
+        assert_eq!(super::desired_tray_element_theme(TAP_MODE_CLEAR, &cfg), ELEMENT_THEME_LIGHT);
+
+        cfg.wallpaper_is_light = false;
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_CLEAR, &cfg), ELEMENT_THEME_DARK);
+        assert_eq!(super::desired_tray_element_theme(TAP_MODE_CLEAR, &cfg), ELEMENT_THEME_DARK);
+
+        // Obsidian capsules (Islands/Shelf/Dock) always stay readable dark-backdrop light text even if wallpaper is light.
+        cfg.wallpaper_is_light = true;
+        for mode in [TAP_MODE_ISLANDS, TAP_MODE_SHELF, TAP_MODE_DOCK] {
+            assert_eq!(super::desired_taskbar_element_theme(mode, &cfg), ELEMENT_THEME_DARK);
+            assert_eq!(super::desired_tray_element_theme(mode, &cfg), ELEMENT_THEME_DARK);
+        }
+
+        // Notch center capsule stays Dark, while outer tray adapts to light wallpaper.
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_NOTCH, &cfg), ELEMENT_THEME_DARK);
+        assert_eq!(super::desired_tray_element_theme(TAP_MODE_NOTCH, &cfg), ELEMENT_THEME_LIGHT);
+
+        // Tiles frost turns light grey under light wallpaper when adaptive_frost is on.
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_TILES, &cfg), ELEMENT_THEME_LIGHT);
+        cfg.wallpaper_is_light = false;
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_TILES, &cfg), ELEMENT_THEME_DARK);
     }
 }
