@@ -2737,7 +2737,10 @@ impl App {
         let mut value = Json::object();
         value
             .set("schema", 1)
-            .set("defaults_version", 1)
+            .set(
+                "defaults_version",
+                f64::from(krack_win::paths::CURRENT_DEFAULTS_VERSION),
+            )
             .set("optimizer_preset", self.optimizer_choice.clone())
             .set("auto_optimize_wallpapers", self.auto_optimize_wallpapers)
             .set("replace_uncompressed_on_optimize", self.replace_uncompressed_on_optimize)
