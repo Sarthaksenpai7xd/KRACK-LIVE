@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const PANELS_TAP_SHARED_MAGIC: u32 = 0x4C57_504E; // Panels TAP shared magic
-const PANELS_TAP_SHARED_VERSION: u32 = 10;
+const PANELS_TAP_SHARED_VERSION: u32 = 11;
 
 #[repr(C)]
 struct ShellPanelsTapSharedState {
@@ -1111,15 +1111,15 @@ impl ShellPanelsController {
                 let tw = to_wide(title);
                 if let Ok(hwnd) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR(tw.as_ptr())) {
                     if !hwnd.0.is_null() {
-                        let alpha = if s.enabled {
-                            ((u32::from(s.opacity) * 180) / 100).clamp(18, 200)
-                        } else {
-                            0
+                        let (alpha, bgr) = match s.style.as_str() {
+                            "obsidian" => (((150 + u32::from(s.opacity) * 90 / 100).clamp(150, 240)), 0x0007_0708),
+                            "frosted" => (((72 + u32::from(s.opacity) * 140 / 100).clamp(72, 212)), 0x001D_1B19),
+                            _ => (((u32::from(s.opacity) * 180) / 100).clamp(18, 200), 0x0010_1214),
                         };
                         let mut pol = AccentPolicy {
                             state: if s.enabled { 4 } else { 0 },
                             flags: 0,
-                            color: (alpha << 24) | 0x0010_1214,
+                            color: (alpha << 24) | bgr,
                             anim: 0,
                         };
                         let mut data = Data {
@@ -1186,10 +1186,22 @@ impl ShellPanelsController {
     }
 }
 
-fn aux_flyout_accent_policy(_style: &str, opacity_pct: u8, _wallpaper_is_light: bool) -> (u32, u32, bool) {
+fn aux_flyout_accent_policy(style: &str, opacity_pct: u8, _wallpaper_is_light: bool) -> (u32, u32, bool) {
     let op = u32::from(opacity_pct.min(100));
-    let alpha = (36 + (op * 156) / 100).clamp(36, 192);
-    (4, (alpha << 24) | 0x0012_1316, true)
+    match style {
+        "obsidian" => {
+            let alpha = (148 + (op * 88) / 100).clamp(148, 236);
+            (4, (alpha << 24) | 0x0008_080A, true)
+        }
+        "frosted" => {
+            let alpha = (88 + (op * 124) / 100).clamp(88, 212);
+            (4, (alpha << 24) | 0x001B_1D21, true)
+        }
+        _ => {
+            let alpha = (36 + (op * 156) / 100).clamp(36, 192);
+            (4, (alpha << 24) | 0x0012_1316, true)
+        }
+    }
 }
 
 fn is_swca_aux_flyout_class(class_name: &str) -> bool {
@@ -1298,7 +1310,7 @@ mod tests {
     fn host_shared_state_matches_tap_dll() {
         assert_eq!(std::mem::size_of::<ShellPanelsTapSharedState>(), 128);
         assert_eq!(std::mem::offset_of!(ShellPanelsTapSharedState, shutdown), 60);
-        assert_eq!(PANELS_TAP_SHARED_VERSION, 10);
+        assert_eq!(PANELS_TAP_SHARED_VERSION, 11);
         let s = ShellPanelsSettings::default();
         let n = PanelCfgParams::for_host(&s, PanelHost::NotificationCenter, 0x112233, false);
         let c = PanelCfgParams::for_host(&s, PanelHost::ControlCenter, 0x112233, false);
@@ -1323,9 +1335,14 @@ mod tests {
         assert!((mid_abgr >> 24) > (low_abgr >> 24));
         assert!(mid_dark);
 
+        let (frost_state, frost_abgr, frost_dark) = aux_flyout_accent_policy("frosted", 50, false);
+        assert_eq!(frost_state, 4);
+        assert!((frost_abgr >> 24) > (mid_abgr >> 24));
+        assert!(frost_dark);
+
         let (high_state, high_abgr, high_dark) = aux_flyout_accent_policy("obsidian", 100, false);
         assert_eq!(high_state, 4);
-        assert_eq!(high_abgr >> 24, 192);
+        assert_eq!(high_abgr >> 24, 236);
         assert!(high_dark);
     }
 

@@ -2,7 +2,7 @@ use crate::canvas::Canvas;
 use crate::layout::{
     self, Pane, Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS,
     BTN_EXP_DRIVE_BASE, BTN_EXP_ICON_BASE, BTN_EXP_RESTORE, BTN_FOOTER_AUTO_OPT,
-    BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_TILE_BASE,
+    BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_STYLE_BASE, BTN_PNL_TILE_BASE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
     BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
     BTN_REMOVE_DUPLICATES, BTN_TOPBAR_GLOW_CUSTOM,
@@ -41,7 +41,7 @@ use krack_core::settings::{
     performance_preset, sync_global_behavior, PlaybackSettings,
 };
 use krack_core::explorer::{ExplorerSettings, EXPLORER_DRIVE_SHAPES, EXPLORER_ICON_STYLES};
-use krack_core::shell_panels::{ShellPanelsSettings, SHELL_PANEL_TILE_SHAPES};
+use krack_core::shell_panels::{ShellPanelsSettings, SHELL_PANEL_THEMES, SHELL_PANEL_TILE_SHAPES};
 use krack_core::start_menu::{StartMenuSettings, START_MENU_SIZES, START_MENU_THEMES};
 use krack_core::status::{format_control_error, output_status};
 use krack_core::taskbar::{TaskbarSettings, UI_TASKBAR_STYLES};
@@ -1538,6 +1538,9 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "Rounded", BTN_PNL_TILE_BASE),
         (Kind::Button, "Pill", BTN_PNL_TILE_BASE + 1),
         (Kind::Button, "Sharp", BTN_PNL_TILE_BASE + 2),
+        (Kind::Button, "Frosted", BTN_PNL_STYLE_BASE),
+        (Kind::Button, "Glass", BTN_PNL_STYLE_BASE + 1),
+        (Kind::Button, "Obsidian", BTN_PNL_STYLE_BASE + 2),
         (Kind::Button, "[x] Notifications & Cal.", CHK_PNL_NOTIFS),
         (Kind::Button, "[x] Control Center", CHK_PNL_CC),
         (Kind::Button, "[x] Toasts", CHK_PNL_TOASTS),
@@ -3462,7 +3465,9 @@ impl App {
                 widget.enabled = available;
             }
         }
-        for id in (BTN_PNL_TILE_BASE..=BTN_PNL_TILE_BASE + 2).chain([
+        for id in (BTN_PNL_STYLE_BASE..=BTN_PNL_STYLE_BASE + 2)
+            .chain(BTN_PNL_TILE_BASE..=BTN_PNL_TILE_BASE + 2)
+            .chain([
             SLD_PNL_OPACITY,
             SLD_PNL_BLUR,
             SLD_PNL_RADIUS,
@@ -5406,6 +5411,10 @@ impl App {
                             widget.id == BTN_SM_SIZE_BASE + i as i32
                                 && self.start_menu.size == size_id
                         })
+                    || SHELL_PANEL_THEMES.iter().enumerate().any(|(i, &(s, _))| {
+                        widget.id == BTN_PNL_STYLE_BASE + i as i32
+                            && self.shell_panels.style == s
+                    })
                     || SHELL_PANEL_TILE_SHAPES.iter().enumerate().any(|(i, &(s, _))| {
                         widget.id == BTN_PNL_TILE_BASE + i as i32
                             && self.shell_panels.tile_shape == s
@@ -8455,6 +8464,19 @@ impl App {
             self.set_controls();
             self.enabled();
             self.job("shell-panels-restore", false);
+            return true;
+        }
+        if (BTN_PNL_STYLE_BASE..BTN_PNL_STYLE_BASE + SHELL_PANEL_THEMES.len() as i32)
+            .contains(&id)
+        {
+            let idx = (id - BTN_PNL_STYLE_BASE) as usize;
+            if let Some(&(s, _)) = SHELL_PANEL_THEMES.get(idx) {
+                self.shell_panels.style = s.into();
+                self.save_shell_panels();
+                self.set_controls();
+                self.enabled();
+                self.job("shell-panels-config", false);
+            }
             return true;
         }
         if (BTN_PNL_TILE_BASE..BTN_PNL_TILE_BASE + SHELL_PANEL_TILE_SHAPES.len() as i32)
@@ -11871,6 +11893,9 @@ mod wiring_tests {
             CHK_SM_HIDE_FOOTER,
             CHK_PNL_ENABLED,
             BTN_PNL_RESTORE,
+            BTN_PNL_STYLE_BASE,
+            BTN_PNL_STYLE_BASE + 1,
+            BTN_PNL_STYLE_BASE + 2,
             BTN_PNL_TILE_BASE,
             BTN_PNL_TILE_BASE + 1,
             BTN_PNL_TILE_BASE + 2,

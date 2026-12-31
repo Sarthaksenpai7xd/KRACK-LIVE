@@ -52,19 +52,11 @@ const IID_ICONTROL: GUID = GUID::from_u128(0xA8912263_2951_4F58_A9C5_5A134EAA7F0
 const IID_ICONTROL_STATICS7: GUID = GUID::from_u128(0xAEE1CA45_C910_5DAB_A266_FDF50C0BEDD2);
 
 pub(crate) const PANELS_TAP_SHARED_MAGIC: u32 = 0x4C57_504E; // Panels TAP shared magic
-pub(crate) const PANELS_TAP_SHARED_VERSION: u32 = 10;
+pub(crate) const PANELS_TAP_SHARED_VERSION: u32 = 11;
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PANEL_STYLE_CLEAR: u32 = 0;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PANEL_STYLE_GLASS: u32 = 1;
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PANEL_STYLE_BENTO: u32 = 2;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PANEL_STYLE_OBSIDIAN: u32 = 3;
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PANEL_STYLE_FRAME: u32 = 4;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PANEL_STYLE_ACRYLIC: u32 = 5;
 
 #[allow(dead_code)]
@@ -87,8 +79,8 @@ impl PanelHostKind {
     }
     fn banner(self) -> &'static str {
         match self {
-            Self::NotificationCenter => "=== KRACK NotificationCenter TAP v10 attached ===",
-            Self::ControlCenter => "=== KRACK ControlCenter TAP v10 attached ===",
+            Self::NotificationCenter => "=== KRACK NotificationCenter TAP v11 attached ===",
+            Self::ControlCenter => "=== KRACK ControlCenter TAP v11 attached ===",
         }
     }
 }
@@ -488,7 +480,7 @@ pub(crate) fn panel_tile_corner_and_border(
 }
 
 pub(crate) fn compute_panel_glass_params(
-    _style: u32,
+    style: u32,
     opacity: u32,
     blur_amount: u32,
     corner_radius: u32,
@@ -501,12 +493,11 @@ pub(crate) fn compute_panel_glass_params(
     let u = (blur_clamped as f32) / 40.0;
     // Perceptually uniform blur: 0 => 0.0 (razor-sharp crystal), 8 => ~2.2, 16 => ~7.4,
     // 24 => ~15.4, 32 => ~26.2, 40 => 40.0 (deep milk frost).
-    let blur_sigma = if blur_clamped == 0 {
+    let base_sigma = if blur_clamped == 0 {
         0.0
     } else {
         (u * u * 36.0 + u * 4.0).clamp(0.5, 40.0)
     };
-    let saturation = 1.10 + 0.45 * u;
     let tile_radius = match tile_shape {
         TILE_PILL => 20,
         TILE_SHARP => 2,
@@ -514,22 +505,73 @@ pub(crate) fn compute_panel_glass_params(
     };
     let smooth_tint = crate::smooth_obsidian_tint(adaptive_tint_rgb, adaptive_tint_rgb != 0);
     let light_boost = if wallpaper_is_light { 0.06 } else { 0.0 };
-    let tint_alpha = (0.06 + op * 0.68 + light_boost).clamp(0.06, 0.80);
-    PanelGlassParams {
-        blur_sigma,
-        saturation,
-        tint_rgb: smooth_tint,
-        tint_alpha,
-        fallback_argb: glass_fallback_argb(smooth_tint, f64::from(op) * 0.72 + 0.12, 0x24),
-        corner_radius,
-        border_thickness: 1,
-        rim_top: 0x5CFFFFFF,
-        rim_upper: 0x22FFFFFF,
-        rim_lower: 0x12FFFFFF,
-        rim_bot: 0x2EFFFFFF,
-        tile_bg_argb: 0x16FFFFFF,
-        tile_border_argb: 0x24FFFFFF,
-        tile_radius,
+
+    match style {
+        PANEL_STYLE_OBSIDIAN => {
+            // Deep smoked OLED monochrome finish with crisp razor hairline rim.
+            let tint_rgb = 0x060607;
+            let tint_alpha = (0.58 + op * 0.36).clamp(0.58, 0.94);
+            PanelGlassParams {
+                blur_sigma: if blur_clamped == 0 { 0.0 } else { (base_sigma * 0.65).max(4.0) },
+                saturation: 1.0,
+                tint_rgb,
+                tint_alpha,
+                fallback_argb: glass_fallback_argb(tint_rgb, f64::from(tint_alpha), 0x10),
+                corner_radius,
+                border_thickness: 1,
+                rim_top: 0x38FFFFFF,
+                rim_upper: 0x1CFFFFFF,
+                rim_lower: 0x10FFFFFF,
+                rim_bot: 0x22FFFFFF,
+                tile_bg_argb: 0x10FFFFFF,
+                tile_border_argb: 0x20FFFFFF,
+                tile_radius,
+            }
+        }
+        PANEL_STYLE_ACRYLIC => {
+            // High-haze milky Frosted finish with soft satin rim highlight.
+            let blur_sigma = if blur_clamped == 0 { 16.0 } else { base_sigma.max(18.0) };
+            let saturation = 1.28 + 0.35 * u;
+            let frosted_tint = if adaptive_tint_rgb != 0 { smooth_tint } else { 0x1C1E22 };
+            let tint_alpha = (0.24 + op * 0.54 + light_boost).clamp(0.24, 0.86);
+            PanelGlassParams {
+                blur_sigma,
+                saturation,
+                tint_rgb: frosted_tint,
+                tint_alpha,
+                fallback_argb: glass_fallback_argb(frosted_tint, f64::from(op) * 0.58 + 0.28, 0x2C),
+                corner_radius,
+                border_thickness: 1,
+                rim_top: 0x6EFFFFFF,
+                rim_upper: 0x2EFFFFFF,
+                rim_lower: 0x18FFFFFF,
+                rim_bot: 0x36FFFFFF,
+                tile_bg_argb: 0x1EFFFFFF,
+                tile_border_argb: 0x2EFFFFFF,
+                tile_radius,
+            }
+        }
+        _ => {
+            // Liquid Glass: luminous crystal blur driven directly by user's blur & tint sliders.
+            let saturation = 1.10 + 0.45 * u;
+            let tint_alpha = (0.06 + op * 0.68 + light_boost).clamp(0.06, 0.80);
+            PanelGlassParams {
+                blur_sigma: base_sigma,
+                saturation,
+                tint_rgb: smooth_tint,
+                tint_alpha,
+                fallback_argb: glass_fallback_argb(smooth_tint, f64::from(op) * 0.72 + 0.12, 0x24),
+                corner_radius,
+                border_thickness: 1,
+                rim_top: 0x5CFFFFFF,
+                rim_upper: 0x22FFFFFF,
+                rim_lower: 0x12FFFFFF,
+                rim_bot: 0x2EFFFFFF,
+                tile_bg_argb: 0x16FFFFFF,
+                tile_border_argb: 0x24FFFFFF,
+                tile_radius,
+            }
+        }
     }
 }
 
@@ -2572,7 +2614,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ShellPanelsTapSharedState>(), 128);
         assert_eq!(std::mem::offset_of!(ShellPanelsTapSharedState, shutdown), 60);
         assert_eq!(PANELS_TAP_SHARED_MAGIC, 0x4C57_504E);
-        assert_eq!(PANELS_TAP_SHARED_VERSION, 10);
+        assert_eq!(PANELS_TAP_SHARED_VERSION, 11);
     }
 
     #[test]
@@ -2748,13 +2790,13 @@ mod tests {
     }
 
     #[test]
-    fn panel_glass_always_liquid_and_blur_curve_monotonic() {
+    fn panel_styles_frosted_glass_and_obsidian_are_distinct_and_blur_monotonic() {
         let b0 = compute_panel_glass_params(PANEL_STYLE_GLASS, 0, 0, 18, 0, 0x334455, false);
-        let b8 = compute_panel_glass_params(PANEL_STYLE_CLEAR, 24, 8, 18, 0, 0x334455, false);
-        let b16 = compute_panel_glass_params(PANEL_STYLE_OBSIDIAN, 50, 16, 18, 0, 0x334455, false);
-        let b24 = compute_panel_glass_params(PANEL_STYLE_BENTO, 75, 24, 18, 1, 0x334455, false);
-        let b32 = compute_panel_glass_params(PANEL_STYLE_FRAME, 90, 32, 18, 2, 0x334455, false);
-        let b40 = compute_panel_glass_params(PANEL_STYLE_ACRYLIC, 100, 40, 18, 0, 0x334455, false);
+        let b8 = compute_panel_glass_params(PANEL_STYLE_GLASS, 24, 8, 18, 0, 0x334455, false);
+        let b16 = compute_panel_glass_params(PANEL_STYLE_GLASS, 50, 16, 18, 0, 0x334455, false);
+        let b24 = compute_panel_glass_params(PANEL_STYLE_GLASS, 75, 24, 18, 1, 0x334455, false);
+        let b32 = compute_panel_glass_params(PANEL_STYLE_GLASS, 90, 32, 18, 2, 0x334455, false);
+        let b40 = compute_panel_glass_params(PANEL_STYLE_GLASS, 100, 40, 18, 0, 0x334455, false);
 
         assert_eq!(b0.blur_sigma, 0.0);
         assert!(b0.blur_sigma < b8.blur_sigma);
@@ -2766,12 +2808,17 @@ mod tests {
 
         assert!(b0.tint_alpha < 0.15);
         assert!(b40.tint_alpha >= 0.72);
-        // Every style code yields pure Liquid Glass (1px rim, identical blur curve).
-        assert_eq!(b32.border_thickness, 1);
         assert_eq!(b24.tile_radius, 20);
         assert_eq!(b32.tile_radius, 2);
-        let g16 = compute_panel_glass_params(PANEL_STYLE_GLASS, 50, 16, 18, 0, 0x334455, false);
-        assert_eq!(g16, b16);
+
+        let glass = compute_panel_glass_params(PANEL_STYLE_GLASS, 20, 16, 20, 1, 0x334455, false);
+        let frosted = compute_panel_glass_params(PANEL_STYLE_ACRYLIC, 20, 16, 20, 1, 0x334455, false);
+        let obsidian = compute_panel_glass_params(PANEL_STYLE_OBSIDIAN, 20, 16, 20, 1, 0x334455, false);
+        assert!(frosted.blur_sigma > glass.blur_sigma);
+        assert!(obsidian.tint_alpha > frosted.tint_alpha);
+        assert_ne!(glass, frosted);
+        assert_ne!(glass, obsidian);
+        assert_ne!(frosted, obsidian);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::layout::{
     Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_LIB_SHUFFLE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
     BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
-    BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
+    BTN_PNL_STYLE_BASE, BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
     DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR, DESKTOP_TAB_TOP_BAR_BEHAVIOR,
     INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP, PAGE_PREFERENCES, PAGE_WALLPAPER,
     PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
@@ -2076,8 +2076,15 @@ fn draw_shell_panels_preview(c: &mut Canvas, stage: Rect, v: &View) {
     let op = (f32::from(v.pnl_opacity.min(100)) / 100.0).clamp(0.0, 1.0);
     let blur = (f32::from(v.pnl_blur.min(40)) / 40.0).clamp(0.0, 1.0);
     let rad = f32::from(v.pnl_radius.clamp(2, 24)).min(20.0);
-    let glass_a = (0.08 + blur * 0.22 + op * 0.44).clamp(0.08, 0.78);
-    let rim_a = 0.26;
+    let is_frosted = v.pnl_style == "frosted";
+    let is_obsidian = v.pnl_style == "obsidian";
+    let (panel_rgb, glass_a, rim_a, frost_top) = if is_obsidian {
+        (0x070708, (0.58 + op * 0.34).clamp(0.58, 0.94), 0.18, 0.02)
+    } else if is_frosted {
+        (0x1C1E22, (0.28 + blur * 0.24 + op * 0.38).clamp(0.28, 0.86), 0.32, 0.14)
+    } else {
+        (SURFACE, (0.08 + blur * 0.22 + op * 0.44).clamp(0.08, 0.78), 0.26, 0.09)
+    };
     let tile_r: f32 = match v.pnl_tile_shape.as_str() {
         "pill" => 12.0,
         "sharp" => 2.0,
@@ -2088,24 +2095,24 @@ fn draw_shell_panels_preview(c: &mut Canvas, stage: Rect, v: &View) {
     // Left: Notification Center + Calendar
     let nh = (stage.h - pad * 2.0).max(140.0);
     let notif = Rect::new(stage.x + pad, stage.y + pad, col_w, nh * 0.56);
-    c.fill_rgba(notif, SURFACE, glass_a * alpha_mul, rad);
-    if blur > 0.02 {
-        c.fill_vertical(notif, rad, (WHITE, 0.09 * blur * alpha_mul), (WHITE, 0.01 * blur * alpha_mul));
+    c.fill_rgba(notif, panel_rgb, glass_a * alpha_mul, rad);
+    if blur > 0.02 || is_frosted {
+        c.fill_vertical(notif, rad, (WHITE, frost_top * alpha_mul), (WHITE, 0.01 * alpha_mul));
     }
     c.border_rgba(notif, WHITE, rim_a * alpha_mul, 1.0, rad);
     c.catchlight_bar(notif, 0.14 * alpha_mul, 0.28 * alpha_mul);
     c.label_rgba("NOTIFICATIONS", Rect::new(notif.x + 12.0, notif.y + 8.0, notif.w - 24.0, 14.0), 8.2, WHITE, 0.62 * alpha_mul, true, false);
     for i in 0..2 {
         let card = Rect::new(notif.x + 10.0, notif.y + 26.0 + i as f32 * 34.0, notif.w - 20.0, 28.0);
-        c.fill_rgba(card, WHITE, 0.08 * alpha_mul, tile_r.min(10.0));
+        c.fill_rgba(card, WHITE, if is_obsidian { 0.05 } else { 0.08 } * alpha_mul, tile_r.min(10.0));
         c.border_rgba(card, WHITE, 0.14 * alpha_mul, 1.0, tile_r.min(10.0));
         c.label_rgba(if i == 0 { "KRACK · Ready" } else { "System · All smooth" }, Rect::new(card.x + 8.0, card.y, card.w - 16.0, card.h), 8.4, WHITE, 0.85 * alpha_mul, false, false);
     }
 
     let cal = Rect::new(stage.x + pad, notif.bottom() + 8.0, col_w, (stage.bottom() - pad - notif.bottom() - 8.0).max(52.0));
-    c.fill_rgba(cal, SURFACE, glass_a * alpha_mul, rad);
-    if blur > 0.02 {
-        c.fill_vertical(cal, rad, (WHITE, 0.08 * blur * alpha_mul), (WHITE, 0.01 * blur * alpha_mul));
+    c.fill_rgba(cal, panel_rgb, glass_a * alpha_mul, rad);
+    if blur > 0.02 || is_frosted {
+        c.fill_vertical(cal, rad, (WHITE, (frost_top * 0.88) * alpha_mul), (WHITE, 0.01 * alpha_mul));
     }
     c.border_rgba(cal, WHITE, rim_a * alpha_mul, 1.0, rad);
     c.label_rgba("December 2026", Rect::new(cal.x + 12.0, cal.y + 8.0, cal.w - 24.0, 16.0), 9.0, WHITE, 0.88 * alpha_mul, true, false);
@@ -2115,9 +2122,9 @@ fn draw_shell_panels_preview(c: &mut Canvas, stage: Rect, v: &View) {
 
     // Right: Quick Settings / Control Center
     let cc = Rect::new(stage.x + pad + col_w + gap, stage.y + pad, col_w, nh);
-    c.fill_rgba(cc, SURFACE, glass_a * alpha_mul, rad);
-    if blur > 0.02 {
-        c.fill_vertical(cc, rad, (WHITE, 0.09 * blur * alpha_mul), (WHITE, 0.01 * blur * alpha_mul));
+    c.fill_rgba(cc, panel_rgb, glass_a * alpha_mul, rad);
+    if blur > 0.02 || is_frosted {
+        c.fill_vertical(cc, rad, (WHITE, frost_top * alpha_mul), (WHITE, 0.01 * alpha_mul));
     }
     c.border_rgba(cc, WHITE, rim_a * alpha_mul, 1.0, rad);
     c.catchlight_bar(cc, 0.14 * alpha_mul, 0.28 * alpha_mul);
@@ -2140,8 +2147,15 @@ fn draw_shell_panels_preview(c: &mut Canvas, stage: Rect, v: &View) {
         c.fill_rgba(Rect::new(track.x, track.y, track.w * frac, 5.0), WHITE, 0.88 * alpha_mul, 2.5);
         c.circle_rgba(track.x + track.w * frac, sy + 2.5, 5.5, WHITE, 0.95 * alpha_mul, 1.2);
     }
+    let footer_lbl = if is_obsidian {
+        "Obsidian OLED"
+    } else if is_frosted {
+        "Frosted"
+    } else {
+        "Glass"
+    };
     c.label_rgba(
-        "Liquid Glass",
+        footer_lbl,
         Rect::new(cc.x + 10.0, cc.bottom() - 22.0, cc.w - 20.0, 14.0),
         7.8,
         WHITE,
@@ -2386,10 +2400,11 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                 whisper_divider_pal(c, pad, 334.0, pad + riw, &pal);
             }
             DESKTOP_TAB_SHELL_PANELS => {
-                eyebrow_pal(c, "LIQUID GLASS · BLUR & TINT", Rect::new(pad, 10.0, riw, 11.0), &pal);
-                eyebrow_pal(c, "QUICK SETTINGS TILE SHAPE", Rect::new(pad, 124.0, riw, 11.0), &pal);
-                whisper_divider_pal(c, pad, 170.0, pad + riw, &pal);
-                eyebrow_pal(c, "SURFACES & VISIBILITY", Rect::new(pad, 174.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "PANEL FINISH", Rect::new(pad, 10.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "BLUR & TINT", Rect::new(pad, 58.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "QUICK SETTINGS TILE SHAPE", Rect::new(pad, 172.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 218.0, pad + riw, &pal);
+                eyebrow_pal(c, "SURFACES & VISIBILITY", Rect::new(pad, 222.0, riw, 11.0), &pal);
             }
             DESKTOP_TAB_EXPLORER => {
                 eyebrow_pal(c, "CRYSTAL BACKDROP & BLUR", Rect::new(pad, 10.0, riw, 11.0), &pal);
@@ -2550,6 +2565,7 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (270..=271).contains(&v.id)
         || (273..=276).contains(&v.id)
         || (470..=472).contains(&v.id)
+        || (BTN_PNL_STYLE_BASE..=BTN_PNL_STYLE_BASE + 2).contains(&v.id)
         || (846..=852).contains(&v.id)
         || (884..=898).contains(&v.id)
         || (600..=603).contains(&v.id)
@@ -3602,5 +3618,19 @@ mod tests {
             h
         };
         assert_ne!(render_sample(true), render_sample(false));
+    }
+
+    #[test]
+    fn panels_preview_distinguishes_frosted_glass_and_obsidian() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _) in krack_core::shell_panels::SHELL_PANEL_THEMES {
+            let mut v = super::View::default();
+            v.inspector_tab = crate::layout::DESKTOP_TAB_SHELL_PANELS;
+            v.pnl_style = id.to_string();
+            v.pnl_opacity = 20;
+            v.pnl_blur = 20;
+            let h = hash_desktop_preview(&v);
+            assert!(seen.insert(h), "panel style '{id}' produced duplicate preview pixels");
+        }
     }
 }

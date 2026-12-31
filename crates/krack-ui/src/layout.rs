@@ -148,6 +148,7 @@ pub const BTN_LIB_SHUFFLE: i32 = 912;
 pub const BTN_LIB_NEXT: i32 = 913;
 pub const BTN_PREF_THEME_DARK: i32 = 914;
 pub const BTN_PREF_THEME_WHITE: i32 = 915;
+pub const BTN_PNL_STYLE_BASE: i32 = 916;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -595,19 +596,30 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             put(LBL_TOPBAR_APPS_TIP, Pane::Right, pad, 432.0, riw, 16.0);
             scene.right_height = 458.0;
         } else if inspector_tab == DESKTOP_TAB_SHELL_PANELS {
-            put(LBL_PNL_BLUR, Pane::Right, pad, 28.0, rhalf, 14.0);
-            put(SLD_PNL_BLUR, Pane::Right, pad, 44.0, rhalf, 20.0);
-            put(LBL_PNL_OPACITY, Pane::Right, pad + rhalf + 14.0, 28.0, rhalf, 14.0);
-            put(SLD_PNL_OPACITY, Pane::Right, pad + rhalf + 14.0, 44.0, rhalf, 20.0);
-            put(LBL_PNL_RADIUS, Pane::Right, pad, 76.0, riw, 14.0);
-            put(SLD_PNL_RADIUS, Pane::Right, pad, 92.0, riw, 20.0);
+            let sty_w = (riw - 12.0) / 3.0;
+            for idx in 0..3 {
+                put(
+                    BTN_PNL_STYLE_BASE + idx,
+                    Pane::Right,
+                    pad + idx as f32 * (sty_w + 6.0),
+                    26.0,
+                    sty_w,
+                    26.0,
+                );
+            }
+            put(LBL_PNL_BLUR, Pane::Right, pad, 76.0, rhalf, 14.0);
+            put(SLD_PNL_BLUR, Pane::Right, pad, 92.0, rhalf, 20.0);
+            put(LBL_PNL_OPACITY, Pane::Right, pad + rhalf + 14.0, 76.0, rhalf, 14.0);
+            put(SLD_PNL_OPACITY, Pane::Right, pad + rhalf + 14.0, 92.0, rhalf, 20.0);
+            put(LBL_PNL_RADIUS, Pane::Right, pad, 124.0, riw, 14.0);
+            put(SLD_PNL_RADIUS, Pane::Right, pad, 140.0, riw, 20.0);
             let tile_w = (riw - 12.0) / 3.0;
             for idx in 0..3 {
                 put(
                     BTN_PNL_TILE_BASE + idx,
                     Pane::Right,
                     pad + idx as f32 * (tile_w + 6.0),
-                    140.0,
+                    188.0,
                     tile_w,
                     26.0,
                 );
@@ -618,11 +630,11 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                 (CHK_PNL_HIDE_SCROLL, CHK_PNL_HIDE_PIPS),
             ];
             for (r, (lid, rid)) in rows.into_iter().enumerate() {
-                let y = 184.0 + r as f32 * 28.0;
+                let y = 236.0 + r as f32 * 28.0;
                 put(lid, Pane::Right, pad, y, rhalf, 24.0);
                 put(rid, Pane::Right, pad + rhalf + 14.0, y, rhalf, 24.0);
             }
-            scene.right_height = 282.0;
+            scene.right_height = 330.0;
         } else if inspector_tab == DESKTOP_TAB_EXPLORER {
             put(LBL_EXP_BLUR, Pane::Right, pad, 28.0, rhalf, 14.0);
             put(SLD_EXP_BLUR, Pane::Right, pad, 44.0, rhalf, 20.0);

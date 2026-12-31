@@ -6,7 +6,9 @@ use crate::json::Json;
 use crate::{Error, Result};
 
 pub const SHELL_PANEL_THEMES: &[(&str, &str)] = &[
-    ("glass", "Liquid Glass"),
+    ("frosted", "Frosted"),
+    ("glass", "Glass"),
+    ("obsidian", "Obsidian"),
 ];
 
 pub const SHELL_PANEL_TILE_SHAPES: &[(&str, &str)] = &[
@@ -58,13 +60,24 @@ impl Default for ShellPanelsSettings {
     }
 }
 
-pub fn shell_panel_style_code(_style: &str) -> u32 {
-    // Shell Panels use pure Liquid Glass only.
-    1
+pub fn shell_panel_style_code(style: &str) -> u32 {
+    match style {
+        "frosted" | "acrylic" => 5,
+        "obsidian" => 3,
+        _ => 1,
+    }
 }
 
-pub fn effective_control_center_style(_settings: &ShellPanelsSettings) -> &str {
-    "glass"
+pub fn normalize_shell_panel_style(style: &str) -> &'static str {
+    match style {
+        "frosted" | "acrylic" => "frosted",
+        "obsidian" => "obsidian",
+        _ => "glass",
+    }
+}
+
+pub fn effective_control_center_style(settings: &ShellPanelsSettings) -> &str {
+    normalize_shell_panel_style(&settings.style)
 }
 
 pub fn tile_shape_code(shape: &str) -> u32 {
@@ -149,8 +162,9 @@ impl ShellPanelsSettings {
         parse_bool(value, "enabled", &mut out.enabled)?;
         out.style = field(value, "style", &out.style)?;
         match out.style.as_str() {
-            "glass" | "clear" | "bento" | "obsidian" | "frame" | "acrylic" | "frosted"
-            | "floating" | "nothing" => {
+            "frosted" | "acrylic" => out.style = "frosted".into(),
+            "obsidian" => out.style = "obsidian".into(),
+            "glass" | "clear" | "bento" | "frame" | "floating" | "nothing" => {
                 out.style = "glass".into();
             }
             _ => return Err(Error::new("invalid shell_panels style")),
@@ -204,17 +218,26 @@ mod tests {
         assert!(s.style_notifications && s.style_control_center && s.style_toasts);
         assert!(s.hide_scrollbars && s.hide_focus_section && s.hide_pipspager);
 
-        for legacy in ["clear", "glass", "bento", "obsidian", "frame", "acrylic", "frosted", "floating", "nothing"] {
+        for (style, expected_code) in [("frosted", 5), ("glass", 1), ("obsidian", 3)] {
+            s.style = style.into();
+            assert_eq!(shell_panel_style_code(style), expected_code);
+            let parsed = ShellPanelsSettings::parse(&s.json()).unwrap();
+            assert_eq!(parsed.style, style);
+            assert_eq!(effective_control_center_style(&parsed), style);
+        }
+        for legacy in ["clear", "bento", "frame", "floating", "nothing"] {
             s.style = legacy.into();
             assert_eq!(shell_panel_style_code(legacy), 1);
             let parsed = ShellPanelsSettings::parse(&s.json()).unwrap();
             assert_eq!(parsed.style, "glass");
             assert_eq!(parsed.control_center_style, "match");
         }
+        s.style = "acrylic".into();
+        assert_eq!(ShellPanelsSettings::parse(&s.json()).unwrap().style, "frosted");
 
-        s.style = "glass".into();
-        s.control_center_style = "obsidian".into();
-        assert_eq!(effective_control_center_style(&s), "glass");
+        s.style = "obsidian".into();
+        s.control_center_style = "glass".into();
+        assert_eq!(effective_control_center_style(&s), "obsidian");
         assert_eq!(
             ShellPanelsSettings::parse(&s.json()).unwrap().control_center_style,
             "match"
