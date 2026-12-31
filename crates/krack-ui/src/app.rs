@@ -5,13 +5,14 @@ use crate::layout::{
     BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_STYLE_BASE, BTN_PNL_TILE_BASE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
     BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
-    BTN_REMOVE_DUPLICATES, BTN_TOPBAR_GLOW_CUSTOM,
+    BTN_REMOVE_DUPLICATES, BTN_TB_STYLE_ACRYLIC, BTN_TB_STYLE_BLUR, BTN_TB_STYLE_OPAQUE,
+    BTN_TOPBAR_GLOW_CUSTOM,
     BTN_TOPBAR_HOTKEY, BTN_TOPBAR_HOTKEY_CLEAR, BTN_TOPBAR_MOVEPOS_BASE, BTN_TOPBAR_POS_BASE,
     BTN_TOPBAR_PREVIEW_MODE, BTN_TOPBAR_SUBTAB_BEHAVIOR, BTN_TOPBAR_SUBTAB_STYLE,
     BTN_TOPBAR_TRIGGER_BASE, CHK_EXP_COMPACT_TABS, CHK_EXP_DIVIDERS, CHK_EXP_ENABLED,
     CHK_EXP_SCROLL, CHK_PNL_CC, CHK_PNL_ENABLED, CHK_PNL_HIDE_FOCUS, CHK_PNL_HIDE_PIPS,
     CHK_PNL_HIDE_SCROLL, CHK_PNL_NOTIFS, CHK_PNL_TOASTS, CHK_REPLACE_UNCOMPRESSED,
-    CHK_TOPBAR_FOCUS, CHK_WGT_AUTO_SNAP, CMB_LIB_AUTOROTATE, DESKTOP_TAB_EXPLORER,
+    CHK_TB_TRAY_MENUS, CHK_TOPBAR_FOCUS, CHK_WGT_AUTO_SNAP, CMB_LIB_AUTOROTATE, DESKTOP_TAB_EXPLORER,
     DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU, DESKTOP_TAB_TASKBAR, DESKTOP_TAB_TOP_BAR,
     DESKTOP_TAB_TOP_BAR_BEHAVIOR, EDT_TOPBAR_HIDE_APPS, EDT_TOPBAR_MOVE_APPS,
     INSPECTOR_TAB_PLAYBACK, LBL_EXP_BLUR, LBL_EXP_OPACITY, LBL_EXP_RADIUS, LBL_EXP_STATUS,
@@ -301,22 +302,24 @@ const TOPBAR_SURFACE_IDS: [i32; 5] = [
     BTN_TOPBAR_SURFACE_FRAME,
 ];
 
+const TB_STYLE_IDS: [i32; 9] = [
+    BTN_TB_STYLE_BASE,
+    BTN_TB_STYLE_BLUR,
+    BTN_TB_STYLE_ACRYLIC,
+    BTN_TB_STYLE_OPAQUE,
+    BTN_TB_STYLE_BASE + 1,
+    BTN_TB_STYLE_BASE + 2,
+    BTN_TB_STYLE_ISLANDS,
+    BTN_TB_STYLE_SHELF,
+    BTN_TB_STYLE_NOTCH,
+];
+
 fn tb_style_btn_id(idx: usize) -> i32 {
-    if idx < 3 {
-        BTN_TB_STYLE_BASE + idx as i32
-    } else {
-        BTN_TB_STYLE_ISLANDS + (idx - 3) as i32
-    }
+    TB_STYLE_IDS.get(idx).copied().unwrap_or(BTN_TB_STYLE_BASE)
 }
 
 fn tb_style_index(id: i32) -> Option<usize> {
-    if (BTN_TB_STYLE_BASE..BTN_TB_STYLE_BASE + 3).contains(&id) {
-        Some((id - BTN_TB_STYLE_BASE) as usize)
-    } else if (BTN_TB_STYLE_ISLANDS..=BTN_TB_STYLE_NOTCH).contains(&id) {
-        Some(3 + (id - BTN_TB_STYLE_ISLANDS) as usize)
-    } else {
-        None
-    }
+    TB_STYLE_IDS.iter().position(|&cand| cand == id)
 }
 
 fn sm_style_btn_id(idx: usize) -> i32 {
@@ -1404,6 +1407,9 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "[x] Enable taskbar", CHK_TB_ENABLED),
         (Kind::Button, "Reset", BTN_TB_RESTORE),
         (Kind::Button, "Clear", BTN_TB_STYLE_BASE),
+        (Kind::Button, "Blur", BTN_TB_STYLE_BLUR),
+        (Kind::Button, "Acrylic", BTN_TB_STYLE_ACRYLIC),
+        (Kind::Button, "Obsidian", BTN_TB_STYLE_OPAQUE),
         (Kind::Button, "Unified", BTN_TB_STYLE_BASE + 1),
         (Kind::Button, "Tiles", BTN_TB_STYLE_BASE + 2),
         (Kind::Button, "Smooth", BTN_TB_STYLE_ISLANDS),
@@ -1419,6 +1425,7 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "[ ] Solid when maximized", CHK_TB_MAXIMIZED),
         (Kind::Button, "[x] Adaptive frost", CHK_TB_ADAPTIVE_FROST),
         (Kind::Button, "[ ] Compact height", CHK_TB_COMPACT),
+        (Kind::Button, "[x] Tray & right-click menus", CHK_TB_TRAY_MENUS),
         (Kind::Label, "Corner roundness · Auto", LBL_TB_RADIUS),
         (Kind::Slider, "", SLD_TB_RADIUS),
         (Kind::Button, "Taskbar", BTN_DESKTOP_TAB_TB),
@@ -1885,6 +1892,9 @@ impl App {
             (CHK_TB_ENABLED, "Enable custom taskbar"),
             (BTN_TB_RESTORE, "Reset taskbar to default"),
             (BTN_TB_STYLE_BASE, "Clear transparent taskbar over your wallpaper"),
+            (BTN_TB_STYLE_BLUR, "Translucent full-bar backdrop blur over wallpaper"),
+            (BTN_TB_STYLE_ACRYLIC, "Frosted Fluent Acrylic full-bar glass backdrop"),
+            (BTN_TB_STYLE_OPAQUE, "Solid dark or light monochrome Obsidian taskbar"),
             (BTN_TB_STYLE_BASE + 1, "Unified center dock merging apps and system tray into one frosted pill"),
             (BTN_TB_STYLE_BASE + 2, "Individual floating frosted glass tiles for apps and system tray modules"),
             (BTN_TB_STYLE_ISLANDS, "Smooth centered floating glass islands with 3D shadows and live telemetry pills"),
@@ -1897,6 +1907,7 @@ impl App {
             (CHK_TB_MAXIMIZED, "Make taskbar solid when a window is maximized"),
             (CHK_TB_ADAPTIVE_FROST, "Enable adaptive backdrop blur frost on glass taskbar styles"),
             (CHK_TB_COMPACT, "Tighten vertical padding on floating taskbar styles"),
+            (CHK_TB_TRAY_MENUS, "Style system tray overflow and taskbar/tray right-click menus to match"),
             (SLD_TB_RADIUS, "Floating taskbar corner roundness"),
             (BTN_DESKTOP_TAB_TB, "Taskbar customization settings"),
             (BTN_DESKTOP_TAB_TOP_BAR, "Dynamic Island and top control bar"),
@@ -3349,21 +3360,26 @@ impl App {
             widget.enabled = available && has_night;
         }
         let tb_on = self.taskbar.enabled;
-        let tb_clear = self.taskbar.style == "clear";
-        let tb_float = self.taskbar.floating;
+        let tb_full_bar = matches!(
+            self.taskbar.style.as_str(),
+            "clear" | "blur" | "acrylic" | "opaque"
+        );
+        let tb_not_opaque = self.taskbar.style != "opaque";
+        let tb_float_cap = self.taskbar.floating && tb_not_opaque;
         for i in 0..UI_TASKBAR_STYLES.len() {
             if let Some(widget) = self.control_mut(tb_style_btn_id(i)) {
                 widget.enabled = available && tb_on;
             }
         }
         if let Some(widget) = self.control_mut(CHK_TB_FLOATING) {
-            widget.enabled = available && tb_on && tb_clear;
+            widget.enabled = available && tb_on && tb_full_bar && tb_not_opaque;
         }
         for id in [
             CHK_TB_HIDE_BORDER,
             CHK_TB_MAXIMIZED,
             CHK_TB_ADAPTIVE_FROST,
             CHK_TB_COMPACT,
+            CHK_TB_TRAY_MENUS,
         ] {
             if let Some(widget) = self.control_mut(id) {
                 widget.enabled = available && tb_on;
@@ -3375,7 +3391,7 @@ impl App {
             }
         }
         if let Some(widget) = self.control_mut(SLD_TB_RADIUS) {
-            widget.enabled = available && tb_on && (tb_float || !tb_clear);
+            widget.enabled = available && tb_on && (tb_float_cap || !tb_full_bar);
         }
         let sm_supported = start_menu_supported();
         let sm_on = sm_supported && self.start_menu.enabled;
@@ -4056,6 +4072,9 @@ impl App {
         }
         if let Some(widget) = self.control_mut(CHK_TB_COMPACT) {
             widget.text = check_text(tb.compact_height, "Compact height");
+        }
+        if let Some(widget) = self.control_mut(CHK_TB_TRAY_MENUS) {
+            widget.text = check_text(tb.style_tray_menus, "Tray & right-click menus");
         }
         if let Some(widget) = self.control_mut(SLD_TB_OPACITY) {
             widget.value = i32::from(tb.opacity);
@@ -8112,6 +8131,7 @@ impl App {
                 | CHK_TB_MAXIMIZED
                 | CHK_TB_ADAPTIVE_FROST
                 | CHK_TB_COMPACT
+                | CHK_TB_TRAY_MENUS
         ) {
             self.taskbar.tint_rgb = 0;
             self.taskbar.use_accent_color = false;
@@ -8131,6 +8151,9 @@ impl App {
                 }
                 CHK_TB_COMPACT => {
                     self.taskbar.compact_height = !self.taskbar.compact_height;
+                }
+                CHK_TB_TRAY_MENUS => {
+                    self.taskbar.style_tray_menus = !self.taskbar.style_tray_menus;
                 }
                 _ => {}
             }
@@ -11797,6 +11820,9 @@ mod wiring_tests {
             CHK_TB_ENABLED,
             BTN_TB_RESTORE,
             BTN_TB_STYLE_BASE,
+            BTN_TB_STYLE_BLUR,
+            BTN_TB_STYLE_ACRYLIC,
+            BTN_TB_STYLE_OPAQUE,
             BTN_TB_STYLE_BASE + 1,
             BTN_TB_STYLE_BASE + 2,
             BTN_TB_STYLE_ISLANDS,
@@ -11807,6 +11833,7 @@ mod wiring_tests {
             CHK_TB_MAXIMIZED,
             CHK_TB_ADAPTIVE_FROST,
             CHK_TB_COMPACT,
+            CHK_TB_TRAY_MENUS,
             BTN_DESKTOP_TAB_TB,
             BTN_DESKTOP_TAB_TOP_BAR,
             CHK_REPLACE_UNCOMPRESSED,

@@ -67,7 +67,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-const TAP_SHARED_VERSION: u32 = 49;
+const TAP_SHARED_VERSION: u32 = 50;
 const TAP_SHARED_SIZE: usize = 528;
 const TAP_BAR_SLOTS: usize = 8;
 pub(crate) const MAX_TAP_RETRIES: u32 = 6;
@@ -147,7 +147,8 @@ struct TapSharedState {
     bars: [TapBarMetricsSlot; TAP_BAR_SLOTS],
     smooth_hud_left_w_x10: AtomicU32,
     smooth_hud_right_w_x10: AtomicU32,
-    _tail_pad: [u32; 2],
+    style_tray_menus: AtomicU32,
+    _tail_pad: [u32; 1],
 }
 const _: () = assert!(std::mem::size_of::<TapSharedState>() == TAP_SHARED_SIZE);
 
@@ -644,6 +645,7 @@ struct TapConfigParams {
     paused_for_fullscreen: bool,
     smooth_hud_left_w_x10: u32,
     smooth_hud_right_w_x10: u32,
+    style_tray_menus: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1378,6 +1380,8 @@ impl TapBridge {
                     || s.mode.load(Ordering::Acquire) != cfg.mode
                     || s.paused_for_fullscreen.load(Ordering::Acquire)
                         != u32::from(cfg.paused_for_fullscreen)
+                    || s.style_tray_menus.load(Ordering::Acquire)
+                        != u32::from(cfg.style_tray_menus)
             });
             if force || shm_drifted || self.last_pushed.as_ref() != Some(cfg) || !already_attached {
                 if let Some(cur_seq) = self.shared().map(|s| s.seq.load(Ordering::Acquire)) {
@@ -1412,6 +1416,8 @@ impl TapBridge {
                             .store(cfg.smooth_hud_left_w_x10, Ordering::Release);
                         s.smooth_hud_right_w_x10
                             .store(cfg.smooth_hud_right_w_x10, Ordering::Release);
+                        s.style_tray_menus
+                            .store(u32::from(cfg.style_tray_menus), Ordering::Release);
                         s.seq.store(next_seq, Ordering::Release);
                         if !self.config_event.0.is_null() {
                             unsafe {
@@ -2369,10 +2375,13 @@ pub(crate) fn win32_accent_policy_with_options(
             (ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, abgr)
         }
         "blur" => {
+            let rgb = if light_theme { 0x00E8_E8E8 } else { 0x0014_1414 };
             if translucent_fallback {
-                let rgb = if light_theme { 0x00E8_E8E8 } else { 0x0014_1414 };
                 let alpha = lerp_u8(0x50, 0xD8, pct).max(1);
                 (ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, pack_abgr(rgb, alpha))
+            } else if pct > 0 {
+                let alpha = lerp_u8(0x18, 0xB8, pct);
+                (ACCENT_ENABLE_BLURBEHIND, 2, pack_abgr(rgb, alpha))
             } else {
                 (ACCENT_ENABLE_BLURBEHIND, 0, 0)
             }
@@ -2438,7 +2447,7 @@ pub(crate) fn win32_floating_params(
     };
     match style {
         "normal" | "opaque" => (false, 0, 0, 0),
-        "clear" => {
+        "clear" | "blur" | "acrylic" => {
             if settings.floating {
                 (
                     true,
@@ -2735,15 +2744,20 @@ impl TaskbarController {
                 "tiles" | "frame" | "nothing" => 5,
                 "dock" | "pill" | "rail" | "prism" => 6,
                 "notch" => 9,
+                "blur" => 10,
+                "acrylic" => 11,
                 _ => 0,
             };
             let tint_argb = taskbar_tint_argb(tint_rgb, settings.opacity, &primary_style);
             let auto_hide = is_taskbar_auto_hide_enabled();
             let tap_floating = effective_floating_for_auto_hide(
-                settings.floating && primary_style == "clear" && !is_opaque,
+                settings.floating
+                    && matches!(primary_style.as_str(), "clear" | "blur" | "acrylic"),
                 auto_hide,
             );
-            let tap_hide_border = (settings.hide_border || primary_style != "clear") && !is_opaque;
+            let tap_hide_border = (settings.hide_border
+                || !matches!(primary_style.as_str(), "clear" | "blur" | "acrylic"))
+                && !is_opaque;
             let cfg = TapConfigParams {
                 enabled: primary_style != "normal",
                 mode,
@@ -2763,6 +2777,7 @@ impl TaskbarController {
                 paused_for_fullscreen: false,
                 smooth_hud_left_w_x10: self.smooth_hud_left_w_x10,
                 smooth_hud_right_w_x10: self.smooth_hud_right_w_x10,
+                style_tray_menus: settings.style_tray_menus,
             };
             self.tap_wanted = settings.win11_xaml_tap;
             let pre_status = self.tap.telemetry(settings.win11_xaml_tap).status;
@@ -3322,7 +3337,7 @@ mod tests {
 
     #[test]
     fn shared_state_matches_tap_dll_contract() {
-        assert_eq!(TAP_SHARED_VERSION, 49);
+        assert_eq!(TAP_SHARED_VERSION, 50);
         assert_eq!(std::mem::size_of::<LegacyTapSharedState>(), 128);
         assert_eq!(std::mem::size_of::<TapBarMetricsSlot>(), 48);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);
@@ -3474,6 +3489,15 @@ mod tests {
                 "non-floating Win10 style {non_float_style} must not set SetWindowRgn"
             );
         }
+
+        // TranslucentTB-inspired Blur uses ACCENT_ENABLE_BLURBEHIND on Windows 10 non-floating,
+        // and switches to ACCENT_ENABLE_TRANSPARENTGRADIENT when Floating is enabled.
+        let (blur_st, _, _) =
+            win32_accent_policy_with_options("blur", 0, false, 19045, true, false);
+        assert_eq!(blur_st, ACCENT_ENABLE_BLURBEHIND);
+        let (blur_fl, _, _) =
+            win32_accent_policy_with_options("blur", 0, false, 19045, true, true);
+        assert_eq!(blur_fl, ACCENT_ENABLE_TRANSPARENTGRADIENT);
 
         // On Windows 11 fallback, custom style regions work as configured.
         let (pf11, pmx11, _, _) = win32_floating_params("pill", &s, 26100);

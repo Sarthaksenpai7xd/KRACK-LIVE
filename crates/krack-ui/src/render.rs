@@ -508,9 +508,10 @@ fn fit_glyph(c: &mut Canvas, r: Rect, label: &str, selected: bool, color: u32, p
 
 fn taskbar_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: u32, pal: &UiPalette) {
     let fw = 46.0_f32.min(r.w - 16.0);
-    let fh = 20.0;
+    let compact = r.h < 47.0;
+    let fh = if compact { 16.5 } else { 20.0 };
     let fx = r.x + (r.w - fw) / 2.0;
-    let fy = r.y + 6.0;
+    let fy = if compact { r.y + 4.5 } else { r.y + 6.0 };
     let ink = if selected { pal.selected_text } else { color };
     c.fill(Rect::new(fx, fy, fw, fh), pal.bg, 4.0);
     c.border(
@@ -521,9 +522,36 @@ fn taskbar_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: 
     );
     match id {
         402 => {
-            let iy = fy + fh - 5.5;
+            let iy = fy + fh - 5.0;
             for i in 0..4 {
                 c.fill(Rect::new(fx + 9.0 + i as f32 * 8.0, iy, 4.2, 2.5), ink, 0.8);
+            }
+        }
+        919 => {
+            // Blur: soft translucent full bar along the bottom edge
+            let by = fy + fh - 6.5;
+            c.fill_rgba(Rect::new(fx + 2.0, by, fw - 4.0, 5.5), ink, 0.14, 2.0);
+            c.line_rgba(fx + 3.0, by, fx + fw - 3.0, by, ink, 0.42, 0.7);
+            for i in 0..4 {
+                c.fill(Rect::new(fx + 9.0 + i as f32 * 8.0, by + 1.8, 4.0, 2.0), ink, 0.75);
+            }
+        }
+        920 => {
+            // Acrylic: frosted dense translucent strip with bright specular rim
+            let by = fy + fh - 6.5;
+            c.fill_rgba(Rect::new(fx + 2.0, by, fw - 4.0, 5.5), ink, 0.28, 2.0);
+            c.line_rgba(fx + 3.0, by, fx + fw - 3.0, by, ink, 0.78, 0.9);
+            for i in 0..4 {
+                c.fill(Rect::new(fx + 9.0 + i as f32 * 8.0, by + 1.8, 4.0, 2.0), ink, 0.90);
+            }
+        }
+        921 => {
+            // Obsidian: solid crisp monochrome strip
+            let by = fy + fh - 6.5;
+            c.fill(Rect::new(fx + 2.0, by, fw - 4.0, 5.5), pal.raised, 1.8);
+            c.border_rgba(Rect::new(fx + 2.0, by, fw - 4.0, 5.5), ink, 0.80, 0.8, 1.8);
+            for i in 0..4 {
+                c.fill(Rect::new(fx + 9.0 + i as f32 * 8.0, by + 1.8, 4.0, 2.0), ink, 0.92);
             }
         }
         403 => {
@@ -800,9 +828,12 @@ fn draw_stage_spec_badge(c: &mut Canvas, stage: Rect, text: &str) {
 fn normalize_tb_style_id(raw: &str) -> &'static str {
     match raw {
         "clear" => "clear",
-        "dock" | "pill" | "rail" | "prism" => "dock",
+        "blur" => "blur",
+        "acrylic" => "acrylic",
+        "opaque" => "opaque",
+        "dock" | "pill" | "rail" | "prism" | "unified" => "dock",
         "tiles" | "frame" | "nothing" => "tiles",
-        "islands" => "islands",
+        "islands" | "smooth" => "islands",
         "shelf" => "shelf",
         "notch" => "notch",
         _ => "clear",
@@ -812,6 +843,9 @@ fn normalize_tb_style_id(raw: &str) -> &'static str {
 fn tb_style_display_name(id: &str) -> &'static str {
     match id {
         "clear" => "Clear",
+        "blur" => "Blur",
+        "acrylic" => "Acrylic",
+        "opaque" => "Obsidian",
         "dock" => "Unified",
         "tiles" => "Tiles",
         "islands" => "Smooth",
@@ -952,6 +986,42 @@ fn mini_taskbar_strip_styled(c: &mut Canvas, stage: Rect, v: &View, tb_y: f32, t
                 draw_shell_icon(c, icons, i, bar.x + 42.0 + i as f32 * 20.0, sy, 13.0, WHITE, if i == 1 { 0.98 } else { 0.85 });
             }
             mini_tray_cluster(c, bar.right() - 6.0, sy, WHITE, 0.84, "00:15");
+        }
+        "blur" | "acrylic" | "opaque" => {
+            let is_opaque = style == "opaque";
+            let is_acrylic = style == "acrylic";
+            let floating = !is_opaque && v.tb_floating;
+            let bar = if floating {
+                Rect::new(stage.x + 12.0, tb_y - 3.0, stage.w - 24.0, tb_h)
+            } else {
+                Rect::new(stage.x, tb_y, stage.w, tb_h)
+            };
+            let fill_a = if is_opaque {
+                0.94
+            } else if is_acrylic {
+                0.38 + op * 0.44
+            } else {
+                0.18 + op * 0.36
+            };
+            c.fill_rgba(
+                bar,
+                if is_opaque { 0x101012 } else { frost_rgb },
+                fill_a,
+                if floating { rad } else { 0.0 },
+            );
+            if !v.tb_hide_border || is_acrylic || is_opaque {
+                if floating {
+                    c.border_rgba(bar, WHITE, (0.14 + rim_a * 0.36).min(0.65), 0.8, rad);
+                } else {
+                    c.line_rgba(bar.x, bar.y, bar.right(), bar.y, WHITE, 0.22 + rim_a * 0.22, 0.9);
+                }
+            }
+            let sy = bar.y + tb_h * 0.5;
+            mini_win_logo(c, cx - 56.0, sy, 9.0, WHITE, 0.95);
+            for i in 0..4 {
+                draw_shell_icon(c, icons, i, cx - 30.0 + i as f32 * 20.0, sy, 13.0, WHITE, if i == 1 { 0.98 } else { 0.86 });
+            }
+            mini_tray_cluster(c, bar.right() - 8.0, sy, WHITE, 0.86, "00:15");
         }
         _ => {
             let bar = if v.tb_floating {
@@ -1261,6 +1331,46 @@ fn draw_taskbar_preview(c: &mut Canvas, stage: Rect, v: &View) {
                     if i == 1 { c.fill(Rect::new(ix - 4.5, bar.bottom() - 4.0, 9.0, 2.0), WHITE, 1.0); }
                     draw_shell_icon(c, icons, i, ix, ay, icon_sz, WHITE, 0.96);
                 }
+            }
+            mini_tray_cluster(c, bar.right() - 8.0, ay, WHITE, 0.88, "00:15");
+        }
+        "blur" | "acrylic" | "opaque" => {
+            // TranslucentTB-inspired full-bar modes: Blur, Acrylic, and solid Obsidian.
+            let is_opaque = style == "opaque";
+            let is_acrylic = style == "acrylic";
+            let bar = if !is_opaque && v.tb_floating {
+                Rect::new(stage.x + 12.0, by, stage.w - 24.0, bar_h)
+            } else {
+                Rect::new(stage.x, by, stage.w, bar_h)
+            };
+            let br = if !is_opaque && v.tb_floating { rad } else { 0.0 };
+            let fill_rgb = if is_opaque { 0x101012 } else { frost_rgb };
+            let fill_a = if is_opaque {
+                0.94
+            } else if is_acrylic {
+                0.42 + op * 0.42
+            } else {
+                0.20 + op * 0.38
+            };
+            c.fill_rgba(bar, fill_rgb, fill_a, br);
+            if is_acrylic {
+                c.fill_vertical(bar, br, (WHITE, sheen_a * 0.85), (WHITE, 0.01));
+            }
+            if !is_opaque && v.tb_floating && !v.tb_hide_border {
+                c.border_rgba(bar, WHITE, (0.14 + rim_a * 0.36).min(0.62), 0.95, br);
+                c.catchlight_bar(bar, 0.14, rim_a * 0.44);
+            } else if !v.tb_hide_border || is_acrylic || is_opaque {
+                c.line_rgba(bar.x, bar.y + 0.5, bar.right(), bar.y + 0.5, WHITE, 0.24 + rim_a * 0.26, 1.0);
+            }
+            mini_win_logo(c, cx - 102.0, ay, 11.0, WHITE, 0.96);
+            let sbox = Rect::new(cx - 86.0, ay - 9.0, 54.0, 18.0);
+            c.fill_rgba(sbox, WHITE, 0.12, 9.0);
+            mini_search_icon(c, sbox.x + 9.0, ay, 2.5, WHITE, 0.78);
+            c.label_rgba("Search", Rect::new(sbox.x + 15.0, sbox.y, 35.0, 18.0), 7.2, WHITE, 0.74, false, false);
+            for i in 0..5 {
+                let ix = cx - 14.0 + i as f32 * 28.0;
+                if i == 1 { c.fill(Rect::new(ix - 4.5, bar.bottom() - 4.5, 9.0, 2.0), WHITE, 1.0); }
+                draw_shell_icon(c, icons, i, ix, ay, icon_sz, WHITE, 0.96);
             }
             mini_tray_cluster(c, bar.right() - 8.0, ay, WHITE, 0.88, "00:15");
         }
@@ -2414,10 +2524,10 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                 eyebrow_pal(c, "EXPLORER CHROME", Rect::new(pad, 230.0, riw, 11.0), &pal);
             }
             _ => {
-                eyebrow_pal(c, "TASKBAR GLASS STYLE", Rect::new(pad, 14.0, riw, 12.0), &pal);
-                whisper_divider_pal(c, pad, 212.0, pad + riw, &pal);
-                eyebrow_pal(c, "BEHAVIOR", Rect::new(pad, 214.0, riw, 12.0), &pal);
-                whisper_divider_pal(c, pad, 328.0, pad + riw, &pal);
+                eyebrow_pal(c, "TASKBAR GLASS STYLE", Rect::new(pad, 12.0, riw, 12.0), &pal);
+                whisper_divider_pal(c, pad, 222.0, pad + riw, &pal);
+                eyebrow_pal(c, "BEHAVIOR", Rect::new(pad, 224.0, riw, 12.0), &pal);
+                whisper_divider_pal(c, pad, 333.0, pad + riw, &pal);
             }
         }
     } else if !right && v.page == PAGE_DESKTOP {
@@ -2437,7 +2547,7 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                     "A sleek macOS-style Living Notch or Dynamic Island. Use Trigger & Placement to tune hover delay, hotkey, hide/move apps, or Alt+drag."
                 }
                 _ => {
-                    "Sculpts your Windows taskbar into clear, unified, tiles, smooth, shelf, or notch glass — click any style on the right to preview live."
+                    "Sculpts your Windows taskbar, system tray, and right-click menus into clear, blur, acrylic, obsidian, unified, tiles, smooth, shelf, or notch glass."
                 }
             };
             let gy = s.desktop_preview.bottom() + 76.0;
@@ -2555,6 +2665,7 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
     let fit_segment = (245..=247).contains(&v.id) || v.id == 254;
     let style_preview_tile = (402..=404).contains(&v.id)
         || (620..=622).contains(&v.id)
+        || (919..=921).contains(&v.id)
         || (465..=467).contains(&v.id)
         || (628..=630).contains(&v.id);
     let segmented_pill = (196..=198).contains(&v.id)
@@ -2731,14 +2842,22 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
             c.border(r, pal.selected_border, 1.2, tile_r);
         }
         let tint = if v.enabled { pal.text2 } else { pal.faint };
-        if (402..=404).contains(&v.id) || (620..=622).contains(&v.id) {
+        if (402..=404).contains(&v.id) || (620..=622).contains(&v.id) || (919..=921).contains(&v.id) {
             taskbar_style_glyph(c, r, v.id, v.selected, tint, &pal);
         } else if (465..=467).contains(&v.id) || (628..=630).contains(&v.id) {
             start_menu_style_glyph(c, r, v.id, v.selected, tint, &pal);
         } else {
             fit_glyph(c, r, &v.label, v.selected, tint, &pal);
         }
-        let label_y = if style_preview_tile { r.y + 30.0 } else { r.y + 21.0 };
+        let label_y = if style_preview_tile {
+            if r.h < 47.0 {
+                r.y + 24.5
+            } else {
+                r.y + 30.0
+            }
+        } else {
+            r.y + 21.0
+        };
         c.label(
             &v.label,
             Rect::new(r.x + 2.0, label_y, r.w - 4.0, (r.bottom() - label_y - 2.0).max(13.0)),

@@ -149,6 +149,10 @@ pub const BTN_LIB_NEXT: i32 = 913;
 pub const BTN_PREF_THEME_DARK: i32 = 914;
 pub const BTN_PREF_THEME_WHITE: i32 = 915;
 pub const BTN_PNL_STYLE_BASE: i32 = 916;
+pub const BTN_TB_STYLE_BLUR: i32 = 919;
+pub const BTN_TB_STYLE_ACRYLIC: i32 = 920;
+pub const BTN_TB_STYLE_OPAQUE: i32 = 921;
+pub const CHK_TB_TRAY_MENUS: i32 = 922;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -689,24 +693,44 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             put(632, Pane::Right, pad + rhalf + 14.0, 362.0, rhalf, 22.0);
             scene.right_height = 406.0;
         } else {
-            // Taskbar
+            // Taskbar (3x3 styles grid + translucency/behavior + corner roundness)
             let style_w = (riw - 16.0) / 3.0;
-            for index in 0..3 {
-                put(402 + index, Pane::Right, pad + index as f32 * (style_w + 8.0), 34.0, style_w, 50.0);
-                put(620 + index, Pane::Right, pad + index as f32 * (style_w + 8.0), 92.0, style_w, 50.0);
+            let tb_ids = [
+                402,
+                BTN_TB_STYLE_BLUR,
+                BTN_TB_STYLE_ACRYLIC,
+                BTN_TB_STYLE_OPAQUE,
+                403,
+                404,
+                620,
+                621,
+                622,
+            ];
+            for (index, id) in tb_ids.into_iter().enumerate() {
+                let col = (index % 3) as f32;
+                let row = (index / 3) as f32;
+                put(
+                    id,
+                    Pane::Right,
+                    pad + col * (style_w + 8.0),
+                    30.0 + row * 49.0,
+                    style_w,
+                    44.0,
+                );
             }
-            put(407, Pane::Right, pad, 160.0, rhalf, 16.0);
-            put(408, Pane::Right, pad, 178.0, rhalf, 22.0);
-            put(624, Pane::Right, pad + rhalf + 14.0, 160.0, rhalf, 16.0);
-            put(625, Pane::Right, pad + rhalf + 14.0, 178.0, rhalf, 22.0);
-            put(416, Pane::Right, pad, 228.0, rhalf, 26.0);
-            put(417, Pane::Right, pad + rhalf + 14.0, 228.0, rhalf, 26.0);
-            put(420, Pane::Right, pad, 260.0, rhalf, 26.0);
-            put(626, Pane::Right, pad + rhalf + 14.0, 260.0, rhalf, 26.0);
-            put(627, Pane::Right, pad, 292.0, rhalf, 26.0);
-            put(422, Pane::Right, pad, 338.0, riw, 16.0);
-            put(423, Pane::Right, pad, 356.0, riw, 22.0);
-            scene.right_height = 402.0;
+            put(407, Pane::Right, pad, 180.0, rhalf, 16.0);
+            put(408, Pane::Right, pad, 196.0, rhalf, 22.0);
+            put(624, Pane::Right, pad + rhalf + 14.0, 180.0, rhalf, 16.0);
+            put(625, Pane::Right, pad + rhalf + 14.0, 196.0, rhalf, 22.0);
+            put(416, Pane::Right, pad, 240.0, rhalf, 26.0);
+            put(417, Pane::Right, pad + rhalf + 14.0, 240.0, rhalf, 26.0);
+            put(420, Pane::Right, pad, 270.0, rhalf, 26.0);
+            put(626, Pane::Right, pad + rhalf + 14.0, 270.0, rhalf, 26.0);
+            put(627, Pane::Right, pad, 300.0, rhalf, 26.0);
+            put(CHK_TB_TRAY_MENUS, Pane::Right, pad + rhalf + 14.0, 300.0, rhalf, 26.0);
+            put(422, Pane::Right, pad, 342.0, riw, 16.0);
+            put(423, Pane::Right, pad, 360.0, riw, 22.0);
+            scene.right_height = 398.0;
         }
     } else if page == PAGE_WIDGETS {
         // Giant Live Desktop Preview + Frameless Studio Controls

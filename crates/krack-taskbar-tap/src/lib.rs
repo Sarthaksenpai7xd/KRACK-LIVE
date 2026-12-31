@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 49;
+pub const TAP_SHARED_VERSION: u32 = 50;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -183,6 +183,8 @@ pub const TAP_MODE_DOCK: u32 = 6;
 pub const TAP_MODE_RAIL: u32 = 7;
 pub const TAP_MODE_FRAME: u32 = 8;
 pub const TAP_MODE_NOTCH: u32 = 9;
+pub const TAP_MODE_BLUR: u32 = 10;
+pub const TAP_MODE_ACRYLIC: u32 = 11;
 
 #[inline]
 fn resolve_effective_mode(mode: u32) -> u32 {
@@ -247,7 +249,8 @@ pub struct TapSharedState {
     pub bars: [TapBarMetricsSlot; TAP_BAR_SLOTS],
     pub smooth_hud_left_w_x10: AtomicU32,
     pub smooth_hud_right_w_x10: AtomicU32,
-    pub _tail_pad: [u32; 2],
+    pub style_tray_menus: AtomicU32,
+    pub _tail_pad: [u32; 1],
 }
 
 const _: () = assert!(std::mem::size_of::<TapSharedState>() == TAP_SHARED_SIZE);
@@ -273,6 +276,7 @@ struct TapConfigSnapshot {
     shutdown: bool,
     smooth_hud_left_w_x10: u32,
     smooth_hud_right_w_x10: u32,
+    style_tray_menus: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,6 +297,7 @@ struct TargetApplySig {
     wallpaper_is_light: bool,
     smooth_hud_left_w_x10: u32,
     smooth_hud_right_w_x10: u32,
+    style_tray_menus: bool,
 }
 
 impl TargetApplySig {
@@ -314,6 +319,7 @@ impl TargetApplySig {
             wallpaper_is_light: cfg.wallpaper_is_light,
             smooth_hud_left_w_x10: cfg.smooth_hud_left_w_x10,
             smooth_hud_right_w_x10: cfg.smooth_hud_right_w_x10,
+            style_tray_menus: cfg.style_tray_menus,
         }
     }
 }
@@ -340,6 +346,7 @@ impl TapConfigSnapshot {
             shutdown: s.shutdown.load(Ordering::Acquire) != 0,
             smooth_hud_left_w_x10: s.smooth_hud_left_w_x10.load(Ordering::Acquire),
             smooth_hud_right_w_x10: s.smooth_hud_right_w_x10.load(Ordering::Acquire),
+            style_tray_menus: s.style_tray_menus.load(Ordering::Acquire) != 0,
         }
     }
 }
@@ -858,6 +865,7 @@ enum TargetKind {
     SearchPillBg,
     RunningIndicator,
     OverflowFlyout,
+    MenuFlyout,
 }
 
 fn is_overflow_rejected(elem_type: &str, elem_name: &str) -> bool {
@@ -974,6 +982,9 @@ fn classify_target(elem_type: &str, elem_name: &str) -> Option<TargetKind> {
         "OverflowRootGrid" if elem_type.ends_with("Grid") || elem_type.ends_with("Border") => {
             Some(TargetKind::OverflowFlyout)
         }
+        "MenuFlyoutPresenterBorder" | "LayoutRoot" | "" if elem_type.ends_with("Border") => {
+            Some(TargetKind::MenuFlyout)
+        }
         _ => None,
     }
 }
@@ -986,6 +997,7 @@ struct AncestorVerdict {
     saw_tray_tile_owner: bool,
     saw_task_button: bool,
     direct_is_taskbar_frame: bool,
+    direct_is_menu_flyout: bool,
 }
 
 impl AncestorVerdict {
@@ -1064,6 +1076,20 @@ impl AncestorVerdict {
                     return false;
                 }
             }
+            TargetKind::MenuFlyout => {
+                if is_overflow_rejected(p_type, p_name) {
+                    self.rejected = true;
+                    return false;
+                }
+                if depth == 0 && p_type.ends_with("MenuFlyoutPresenter") {
+                    self.direct_is_menu_flyout = true;
+                    return false;
+                }
+                if depth == 0 {
+                    self.rejected = true;
+                    return false;
+                }
+            }
         }
         true
     }
@@ -1077,6 +1103,7 @@ impl AncestorVerdict {
                 self.saw_taskbar_frame
             }
             TargetKind::TaskbarFrame | TargetKind::OverflowFlyout => true,
+            TargetKind::MenuFlyout => self.direct_is_menu_flyout,
             TargetKind::RootGrid => self.direct_is_taskbar_frame,
             TargetKind::SystemTrayGrid | TargetKind::TrayInnerBg => self.saw_tray_frame,
             TargetKind::TrayTile => self.saw_tray_tile_owner && self.saw_tray_frame,
@@ -5489,6 +5516,57 @@ unsafe fn create_fill_brush(
             )
         }
         TAP_MODE_TILES => (solid_brush(0x0000_0000), 3),
+        TAP_MODE_BLUR => {
+            let base = if cfg.adaptive_frost && tint_rgb != 0 {
+                smooth_obsidian_tint(tint_rgb, true)
+            } else if light_shift {
+                0xECEEF2
+            } else {
+                0x141519
+            };
+            let alpha = (0.06 + 0.44 * t + if light_shift { 0.06 } else { 0.0 }).clamp(0.06, 0.72);
+            liquid_glass_brush(
+                elem_insp,
+                16.0,
+                1.14,
+                base,
+                alpha,
+                glass_fallback_argb(base, f64::from(t) * 0.55, 0x36),
+            )
+        }
+        TAP_MODE_ACRYLIC => {
+            let base = if cfg.adaptive_frost && tint_rgb != 0 {
+                smooth_obsidian_tint(tint_rgb, true)
+            } else if light_shift {
+                0xE4E6EC
+            } else {
+                0x101116
+            };
+            let alpha = (0.18 + 0.56 * t + if light_shift { 0.08 } else { 0.0 }).clamp(0.18, 0.84);
+            liquid_glass_brush(
+                elem_insp,
+                28.0,
+                1.44,
+                base,
+                alpha,
+                glass_fallback_argb(base, f64::from(t) * 0.72, 0x70),
+            )
+        }
+        TAP_MODE_SOLID => {
+            let solid_rgb = if cfg.tint_argb != 0 {
+                cfg.tint_argb & 0x00FF_FFFF
+            } else if light_shift {
+                0xF0F1F4
+            } else {
+                0x101115
+            };
+            let solid_a = if cfg.tint_argb != 0 {
+                (cfg.tint_argb >> 24).max(0xCC)
+            } else {
+                0xF2
+            };
+            (solid_brush((solid_a << 24) | solid_rgb), 3)
+        }
         TAP_MODE_NOTCH => liquid_glass_brush(
             elem_insp,
             14.0,
@@ -5498,6 +5576,83 @@ unsafe fn create_fill_brush(
             glass_fallback_argb(0x050507, f64::from(t), 0xEC),
         ),
         _ => (solid_brush(cfg.tint_argb), 3),
+    }
+}
+
+unsafe fn flyout_glass_brush(elem_insp: *mut c_void, cfg: &TapConfigSnapshot) -> Option<*mut c_void> {
+    let t = tint_strength_t(cfg.tint_argb);
+    let t_f32 = t as f32;
+    let tint_rgb = if cfg.adaptive_frost { cfg.adaptive_tint_rgb } else { 0 };
+    let light_shift = cfg.adaptive_frost && cfg.wallpaper_is_light;
+    let mode = resolve_effective_mode(cfg.mode);
+    match mode {
+        TAP_MODE_SOLID => {
+            let rgb = if cfg.tint_argb != 0 {
+                cfg.tint_argb & 0x00FF_FFFF
+            } else if light_shift {
+                0xECEEF2
+            } else {
+                0x121318
+            };
+            solid_brush(0xF400_0000 | rgb)
+        }
+        TAP_MODE_BLUR => {
+            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
+            liquid_glass_brush(
+                elem_insp,
+                18.0,
+                1.18,
+                col,
+                (0.22 + 0.44 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.22, 0.78),
+                glass_fallback_argb(col, t * 0.65, 0x62),
+            )
+            .0
+        }
+        TAP_MODE_ACRYLIC => {
+            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
+            liquid_glass_brush(
+                elem_insp,
+                28.0,
+                1.44,
+                col,
+                (0.36 + 0.48 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.36, 0.88),
+                glass_fallback_argb(col, t * 0.80, 0x8C),
+            )
+            .0
+        }
+        TAP_MODE_NOTCH => liquid_glass_brush(
+            elem_insp,
+            14.0,
+            1.15,
+            0x07070A,
+            (0.76 + 0.16 * t_f32).clamp(0.76, 0.94),
+            glass_fallback_argb(0x07070A, t, 0xEC),
+        )
+        .0,
+        TAP_MODE_CLEAR => {
+            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
+            liquid_glass_brush(
+                elem_insp,
+                18.0,
+                1.25,
+                col,
+                (0.24 + 0.46 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.24, 0.80),
+                glass_fallback_argb(col, t, 0x6C),
+            )
+            .0
+        }
+        _ => {
+            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
+            liquid_glass_brush(
+                elem_insp,
+                22.0,
+                1.55,
+                col,
+                smooth_glass_alpha(0.46, t_f32, light_shift).clamp(0.42, 0.84),
+                glass_fallback_argb(col, t, 0x86),
+            )
+            .0
+        }
     }
 }
 
@@ -5941,6 +6096,8 @@ fn target_kind_is_styled(kind: TargetKind, cfg: &TapConfigSnapshot) -> bool {
         TargetKind::TaskButtonBg => matches!(
             mode,
             TAP_MODE_CLEAR
+                | TAP_MODE_BLUR
+                | TAP_MODE_ACRYLIC
                 | TAP_MODE_SOLID
                 | TAP_MODE_TILES
                 | TAP_MODE_ISLANDS
@@ -5954,14 +6111,22 @@ fn target_kind_is_styled(kind: TargetKind, cfg: &TapConfigSnapshot) -> bool {
         ),
         TargetKind::TrayInnerBg => matches!(
             mode,
-            TAP_MODE_CLEAR | TAP_MODE_ISLANDS | TAP_MODE_SHELF | TAP_MODE_TILES | TAP_MODE_DOCK | TAP_MODE_NOTCH
+            TAP_MODE_CLEAR
+                | TAP_MODE_BLUR
+                | TAP_MODE_ACRYLIC
+                | TAP_MODE_SOLID
+                | TAP_MODE_ISLANDS
+                | TAP_MODE_SHELF
+                | TAP_MODE_TILES
+                | TAP_MODE_DOCK
+                | TAP_MODE_NOTCH
         ),
         TargetKind::SearchPillBg => matches!(
             mode,
             TAP_MODE_ISLANDS | TAP_MODE_SHELF | TAP_MODE_TILES | TAP_MODE_DOCK | TAP_MODE_NOTCH
         ),
         TargetKind::TaskbarFrame | TargetKind::RootGrid => false,
-        TargetKind::OverflowFlyout => true,
+        TargetKind::OverflowFlyout | TargetKind::MenuFlyout => cfg.style_tray_menus,
     }
 }
 
@@ -8026,7 +8191,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     .orig_margin
                     .ensure_captured(target.do_iface, fe_margin, unset_key);
             }
-            TargetKind::TaskButtonBg => {
+            TargetKind::TaskButtonBg | TargetKind::MenuFlyout => {
                 target
                     .orig_bg
                     .ensure_captured(target.do_iface, border_bg, unset_key);
@@ -8131,7 +8296,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                 | TargetKind::OverflowFlyout => {
                     watch(panel_bg, PROP_PANEL_BG);
                 }
-                TargetKind::TaskButtonBg => {
+                TargetKind::TaskButtonBg | TargetKind::MenuFlyout => {
                     watch(border_bg, PROP_BORDER_BG);
                     watch(border_brush, PROP_BORDER_BRUSH);
                 }
@@ -8290,7 +8455,10 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                             let visible_fill = !is_tiles
                                 && ((effective_mode == TAP_MODE_CLEAR
                                     && (cfg.tint_argb != 0 || has_rim || target.fill_modified))
-                                    || effective_mode == TAP_MODE_SOLID);
+                                    || matches!(
+                                        effective_mode,
+                                        TAP_MODE_SOLID | TAP_MODE_BLUR | TAP_MODE_ACRYLIC
+                                    ));
                             let op_val = boxed_double(if visible_fill { 1.0 } else { 0.0 });
                             if !op_val.is_null() {
                                 if do_set_value(target.do_iface, ui_opacity, op_val).is_ok() {
@@ -8300,7 +8468,11 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                             }
                         }
 
-                        if effective_mode == TAP_MODE_CLEAR && cfg.floating {
+                        if matches!(
+                            effective_mode,
+                            TAP_MODE_CLEAR | TAP_MODE_BLUR | TAP_MODE_ACRYLIC | TAP_MODE_SOLID
+                        ) && cfg.floating
+                        {
                             let rad = boxed_double(f64::from(cfg.corner_radius));
                             if !rad.is_null() {
                                 if !rect_radius_x.is_null() {
@@ -8907,6 +9079,9 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     && matches!(
                         effective_mode,
                         TAP_MODE_CLEAR
+                            | TAP_MODE_BLUR
+                            | TAP_MODE_ACRYLIC
+                            | TAP_MODE_SOLID
                             | TAP_MODE_ISLANDS
                             | TAP_MODE_SHELF
                             | TAP_MODE_TILES
@@ -9079,21 +9254,15 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     }
                 }
             }
-            TargetKind::OverflowFlyout => {
-                if active {
-                    let t = tint_strength_t(cfg.tint_argb);
-                    let t_f32 = t as f32;
-                    let tint_rgb = if cfg.adaptive_frost { cfg.adaptive_tint_rgb } else { 0 };
-                    let light_shift = cfg.adaptive_frost && cfg.wallpaper_is_light;
-                    let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
-                    let (fill_brush, _) = liquid_glass_brush(
-                        target.insp,
-                        22.0,
-                        1.55,
-                        col,
-                        smooth_glass_alpha(0.46, t_f32, light_shift).clamp(0.42, 0.84),
-                        glass_fallback_argb(col, t, 0x86),
-                    );
+            TargetKind::OverflowFlyout | TargetKind::MenuFlyout => {
+                let is_menu = target.kind == TargetKind::MenuFlyout;
+                let (bg_dp, br_dp, bt_dp, cr_dp) = if is_menu {
+                    (border_bg, border_brush, border_thickness, border_corner_radius)
+                } else {
+                    (panel_bg, grid_border_brush, grid_border_thickness, grid_corner_radius)
+                };
+                if active && cfg.style_tray_menus {
+                    let fill_brush = flyout_glass_brush(target.insp, cfg);
                     let rim_brush = liquid_rim_brush(
                         scale_rim_alpha(0x68FF_FFFF, cfg.rim_intensity),
                         scale_rim_alpha(0x20FF_FFFF, cfg.rim_intensity),
@@ -9105,40 +9274,38 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     } else {
                         10
                     };
-                    if set_brush_dp(target.do_iface, panel_bg, fill_brush).is_ok() {
+                    let ok_bg = if is_menu {
+                        set_type_matched_brush_dp(
+                            target.do_iface,
+                            bg_dp,
+                            &target.orig_bg,
+                            if resolve_effective_mode(cfg.mode) == TAP_MODE_SOLID {
+                                0xF212_1318
+                            } else {
+                                0xD814_151A
+                            },
+                            true,
+                        )
+                        .is_ok()
+                            || set_brush_dp(target.do_iface, bg_dp, fill_brush).is_ok()
+                    } else {
+                        set_brush_dp(target.do_iface, bg_dp, fill_brush).is_ok()
+                    };
+                    if !is_menu && ok_bg {
                         need_overflow_swca = Some(true);
                     }
-                    let _ = set_brush_dp(target.do_iface, grid_border_brush, rim_brush);
-                    set_boxed_thickness_dp(
-                        target.do_iface,
-                        grid_border_thickness,
-                        border_thickness,
-                        1,
-                        1,
-                        1,
-                        1,
-                    );
-                    set_corner_radius_dp(
-                        target.do_iface,
-                        grid_corner_radius,
-                        border_corner_radius,
-                        radius,
-                    );
+                    let _ = set_brush_dp(target.do_iface, br_dp, rim_brush);
+                    set_boxed_thickness_dp(target.do_iface, bt_dp, border_thickness, 1, 1, 1, 1);
+                    set_corner_radius_dp(target.do_iface, cr_dp, border_corner_radius, radius);
                     target.panel_modified = true;
                 } else if target.panel_modified {
-                    target.orig_bg.restore(target.do_iface, panel_bg, false);
-                    target
-                        .orig_border_brush
-                        .restore(target.do_iface, grid_border_brush, false);
-                    target.orig_border_thickness.restore(
-                        target.do_iface,
-                        grid_border_thickness,
-                        false,
-                    );
-                    target
-                        .orig_corner_radius
-                        .restore(target.do_iface, grid_corner_radius, false);
-                    need_overflow_swca = Some(false);
+                    target.orig_bg.restore(target.do_iface, bg_dp, false);
+                    target.orig_border_brush.restore(target.do_iface, br_dp, false);
+                    target.orig_border_thickness.restore(target.do_iface, bt_dp, false);
+                    target.orig_corner_radius.restore(target.do_iface, cr_dp, false);
+                    if !is_menu {
+                        need_overflow_swca = Some(false);
+                    }
                     target.panel_modified = false;
                 }
             }
@@ -9581,7 +9748,7 @@ fn argb_luma(argb: u32) -> u32 {
 
 fn desired_taskbar_element_theme(effective_mode: u32, cfg: &TapConfigSnapshot) -> i32 {
     match effective_mode {
-        TAP_MODE_CLEAR => {
+        TAP_MODE_CLEAR | TAP_MODE_BLUR => {
             if (cfg.tint_argb >> 24) >= 0x80 {
                 if argb_luma(cfg.tint_argb) >= 140 {
                     ELEMENT_THEME_LIGHT
@@ -9594,8 +9761,22 @@ fn desired_taskbar_element_theme(effective_mode: u32, cfg: &TapConfigSnapshot) -
                 ELEMENT_THEME_DARK
             }
         }
+        TAP_MODE_ACRYLIC => {
+            if cfg.wallpaper_is_light && (cfg.tint_argb >> 24) < 0x90 {
+                ELEMENT_THEME_LIGHT
+            } else {
+                ELEMENT_THEME_DARK
+            }
+        }
         TAP_MODE_SOLID => {
-            if argb_luma(cfg.tint_argb) >= 140 {
+            let eff = if cfg.tint_argb != 0 {
+                cfg.tint_argb
+            } else if cfg.adaptive_frost && cfg.wallpaper_is_light {
+                0xFFF0_F1F4
+            } else {
+                0xFF10_1115
+            };
+            if argb_luma(eff) >= 140 {
                 ELEMENT_THEME_LIGHT
             } else {
                 ELEMENT_THEME_DARK
@@ -11929,8 +12110,19 @@ mod tests {
             reg.record_add(60, 61, "Windows.UI.Xaml.Controls.Grid", "OverflowRootGrid"),
             Some(TargetKind::OverflowFlyout)
         );
+        assert!(reg
+            .record_add(0, 70, "Windows.UI.Xaml.Controls.MenuFlyoutPresenter", "Menu")
+            .is_none());
+        assert_eq!(
+            reg.record_add(70, 71, "Windows.UI.Xaml.Controls.Border", "MenuFlyoutPresenterBorder"),
+            Some(TargetKind::MenuFlyout)
+        );
+        // Arbitrary unnamed/LayoutRoot Border NOT directly inside MenuFlyoutPresenter is rejected.
+        assert!(reg
+            .record_add(12, 72, "Windows.UI.Xaml.Controls.Border", "LayoutRoot")
+            .is_none());
 
-        assert_eq!(reg.targets.len(), 14);
+        assert_eq!(reg.targets.len(), 15);
     }
 
     #[test]
@@ -11994,7 +12186,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 49);
+        assert_eq!(TAP_SHARED_VERSION, 50);
         assert_eq!(TAP_SHARED_SIZE, 528);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);
         assert_eq!(std::mem::offset_of!(TapSharedState, metrics_seq), 100);
@@ -12246,6 +12438,7 @@ mod tests {
         let mut cfg = TapConfigSnapshot {
             enabled: true,
             mode: TAP_MODE_ISLANDS,
+            style_tray_menus: true,
             ..TapConfigSnapshot::default()
         };
         assert!(target_kind_is_styled(TargetKind::BgFill, &cfg));
@@ -12256,6 +12449,23 @@ mod tests {
         assert!(!target_kind_is_styled(TargetKind::TaskbarFrame, &cfg));
         assert!(!target_kind_is_styled(TargetKind::RootGrid, &cfg));
         assert!(target_kind_is_styled(TargetKind::OverflowFlyout, &cfg));
+        assert!(target_kind_is_styled(TargetKind::MenuFlyout, &cfg));
+
+        cfg.style_tray_menus = false;
+        assert!(!target_kind_is_styled(TargetKind::OverflowFlyout, &cfg));
+        assert!(!target_kind_is_styled(TargetKind::MenuFlyout, &cfg));
+        cfg.style_tray_menus = true;
+
+        for mode in [TAP_MODE_CLEAR, TAP_MODE_BLUR, TAP_MODE_ACRYLIC, TAP_MODE_SOLID] {
+            cfg.mode = mode;
+            assert!(target_kind_is_styled(TargetKind::BgFill, &cfg));
+            assert!(!target_kind_is_styled(TargetKind::SystemTrayGrid, &cfg));
+            assert!(target_kind_is_styled(TargetKind::TrayInnerBg, &cfg));
+            assert!(!target_kind_is_styled(TargetKind::SearchPillBg, &cfg));
+            assert!(target_kind_is_styled(TargetKind::TaskButtonBg, &cfg));
+            assert!(target_kind_is_styled(TargetKind::OverflowFlyout, &cfg));
+            assert!(target_kind_is_styled(TargetKind::MenuFlyout, &cfg));
+        }
 
         cfg.mode = TAP_MODE_CLEAR;
         assert!(target_kind_is_styled(TargetKind::BgFill, &cfg));
@@ -12646,7 +12856,11 @@ mod tests {
 
         // Tiles frost turns light grey under light wallpaper when adaptive_frost is on.
         assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_TILES, &cfg), ELEMENT_THEME_LIGHT);
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_BLUR, &cfg), ELEMENT_THEME_LIGHT);
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_ACRYLIC, &cfg), ELEMENT_THEME_LIGHT);
         cfg.wallpaper_is_light = false;
         assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_TILES, &cfg), ELEMENT_THEME_DARK);
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_BLUR, &cfg), ELEMENT_THEME_DARK);
+        assert_eq!(super::desired_taskbar_element_theme(TAP_MODE_ACRYLIC, &cfg), ELEMENT_THEME_DARK);
     }
 }

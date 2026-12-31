@@ -11,6 +11,9 @@ pub const TASKBAR_STYLES: &[&str] = &[
 ];
 pub const UI_TASKBAR_STYLES: &[(&str, &str)] = &[
     ("clear", "Clear"),
+    ("blur", "Blur"),
+    ("acrylic", "Acrylic"),
+    ("opaque", "Obsidian"),
     ("dock", "Unified"),
     ("tiles", "Tiles"),
     ("islands", "Smooth"),
@@ -47,6 +50,7 @@ pub struct TaskbarSettings {
     pub rim_intensity: u8,
     pub adaptive_frost: bool,
     pub compact_height: bool,
+    pub style_tray_menus: bool,
 }
 
 impl Default for TaskbarSettings {
@@ -69,6 +73,7 @@ impl Default for TaskbarSettings {
             rim_intensity: 100,
             adaptive_frost: true,
             compact_height: true,
+            style_tray_menus: true,
         }
     }
 }
@@ -88,9 +93,8 @@ pub fn effective_style(
         "opaque"
     } else {
         match settings.style.as_str() {
-            "clear" | "dock" | "tiles" | "islands" | "shelf" | "notch" => {
-                settings.style.as_str()
-            }
+            "clear" | "blur" | "acrylic" | "opaque" | "dock" | "tiles" | "islands" | "shelf"
+            | "notch" => settings.style.as_str(),
             "smooth" => "islands",
             "pill" | "rail" | "prism" | "unified" => "dock",
             "frame" | "nothing" => "tiles",
@@ -182,7 +186,8 @@ impl TaskbarSettings {
             .set("win11_xaml_tap", self.win11_xaml_tap)
             .set("rim_intensity", f64::from(self.rim_intensity.min(100)))
             .set("adaptive_frost", self.adaptive_frost)
-            .set("compact_height", self.compact_height);
+            .set("compact_height", self.compact_height)
+            .set("style_tray_menus", self.style_tray_menus);
         value
     }
 
@@ -208,6 +213,7 @@ impl TaskbarSettings {
                 "rim_intensity",
                 "adaptive_frost",
                 "compact_height",
+                "style_tray_menus",
             ],
         )?;
         if let Some(schema) = value.get("schema").and_then(Json::as_f64) {
@@ -244,12 +250,14 @@ impl TaskbarSettings {
             parse_u32_range(value, "rim_intensity", 0, 100, u32::from(out.rim_intensity))? as u8;
         parse_bool(value, "adaptive_frost", &mut out.adaptive_frost)?;
         parse_bool(value, "compact_height", &mut out.compact_height)?;
-        // Map legacy style names and normalize older backdrop styles to Clear.
+        parse_bool(value, "style_tray_menus", &mut out.style_tray_menus)?;
+        // Map legacy style names while preserving classic translucent & obsidian modes.
         out.style = match out.style.as_str() {
             "smooth" => "islands".into(),
             "pill" | "rail" | "prism" | "unified" => "dock".into(),
             "frame" | "nothing" => "tiles".into(),
-            "normal" | "clear" | "dock" | "tiles" | "islands" | "shelf" | "notch" => out.style,
+            "normal" | "clear" | "blur" | "acrylic" | "opaque" | "dock" | "tiles"
+            | "islands" | "shelf" | "notch" => out.style,
             _ => "clear".into(),
         };
         out.use_accent_color = false;
@@ -280,6 +288,7 @@ mod tests {
         assert_eq!(s.rim_intensity, 100);
         assert!(s.adaptive_frost);
         assert!(s.compact_height);
+        assert!(s.style_tray_menus);
 
         s.enabled = true;
         s.style = "islands".into();
@@ -290,11 +299,14 @@ mod tests {
         s.rim_intensity = 72;
         s.adaptive_frost = false;
         s.compact_height = true;
+        s.style_tray_menus = false;
 
         let parsed = TaskbarSettings::parse(&s.json()).unwrap();
         assert_eq!(parsed, s);
 
-        for style in ["clear", "dock", "tiles", "islands", "shelf", "notch"] {
+        for style in [
+            "clear", "blur", "acrylic", "opaque", "dock", "tiles", "islands", "shelf", "notch",
+        ] {
             let mut st = s.clone();
             st.style = style.into();
             assert_eq!(TaskbarSettings::parse(&st.json()).unwrap().style, style);
@@ -317,7 +329,7 @@ mod tests {
         assert_eq!(TaskbarSettings::parse(&legacy).unwrap().style, "islands");
 
         legacy
-            .set("style", "blur")
+            .set("style", "tinted")
             .set("tint_rgb", 0x18202C)
             .set("use_accent_color", true)
             .set("maximized_style", "acrylic")
@@ -328,6 +340,13 @@ mod tests {
         assert!(!normalized.use_accent_color);
         assert_eq!(normalized.maximized_style, "opaque");
         assert_eq!(normalized.start_menu_style, "same");
+
+        legacy.set("style", "blur");
+        assert_eq!(TaskbarSettings::parse(&legacy).unwrap().style, "blur");
+        legacy.set("style", "acrylic");
+        assert_eq!(TaskbarSettings::parse(&legacy).unwrap().style, "acrylic");
+        legacy.set("style", "opaque");
+        assert_eq!(TaskbarSettings::parse(&legacy).unwrap().style, "opaque");
 
         let mut bad_style = s.json();
         bad_style.set("style", "neon");
@@ -351,7 +370,9 @@ mod tests {
         // Default maximized_style is "same", so maximized keeps islands.
         assert_eq!(effective_style(&s, true, true, 26300), "islands");
 
-        for style in ["clear", "dock", "tiles", "islands", "shelf", "notch"] {
+        for style in [
+            "clear", "blur", "acrylic", "opaque", "dock", "tiles", "islands", "shelf", "notch",
+        ] {
             s.style = style.into();
             assert_eq!(effective_style(&s, false, false, 26300), style);
             assert_eq!(effective_style(&s, true, true, 26300), style);

@@ -7088,6 +7088,17 @@ impl Controller {
                         .available_update
                         .as_ref()
                         .map(|u| krack_core::updates::short_version(&u.version));
+                    let dark_ui = fileio::read_json(&self.directory.join("selection.json"), 65536)
+                        .ok()
+                        .and_then(|j| j.get("ui_theme").and_then(|v| v.as_str()).map(|s| s != "white"))
+                        .unwrap_or(true);
+                    self.tray.set_menu_appearance(krack_win::tray::TrayMenuAppearance {
+                        styled: self.taskbar_settings.enabled && self.taskbar_settings.style_tray_menus,
+                        dark: dark_ui,
+                        obsidian: self.taskbar_settings.style == "opaque"
+                            || self.taskbar_settings.style == "notch"
+                            || self.shell_panels_settings.style == "obsidian",
+                    });
                     let action = self.tray.menu_with_options(
                         self.policy.has(PAUSED),
                         muted,
