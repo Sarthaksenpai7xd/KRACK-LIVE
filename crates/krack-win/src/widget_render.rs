@@ -5,11 +5,15 @@ use crate::session::windows_build;
 use crate::strings::to_wide;
 use crate::telemetry::NetAdapterInfo;
 use crate::widget_providers::{
-    format_uptime, DriveUsage, HardwareSpecs, SparklineHistory,
+    DriveUsage, HardwareSpecs, MediaSessionInfo, SparklineHistory, WeatherData,
 };
 use crate::widget_providers_v4::ProcessEntry;
 use krack_core::telemetry::{format_gb, format_rate_bytes, TelemetrySample};
-use krack_core::widgets::{word_clock_state, WidgetInstance, WORD_CLOCK_ROWS};
+use krack_core::widgets::{
+    days_until_date, dot_glyph_5x7, month_calendar_grid, parse_countdown_param,
+    parse_is_12h_param, parse_world_cities, word_clock_state, year_month_day_progress,
+    WeatherGlyphKind, WidgetInstance, WORD_CLOCK_ROWS,
+};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -145,6 +149,9 @@ pub enum WidgetAction {
     PingRefresh,
     ProcToggleSort,
     GithubRefresh,
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
     ScaleSave,
     ScaleLock,
     ScaleCancel,
@@ -178,6 +185,8 @@ pub struct WidgetRenderData<'a> {
     pub hour24: u32,
     pub minute: u32,
     pub second: u32,
+    pub utc_hour: u32,
+    pub utc_minute: u32,
     pub sample: &'a TelemetrySample,
     pub sparkline: &'a SparklineHistory,
     pub hw_specs: &'a HardwareSpecs,
@@ -185,6 +194,8 @@ pub struct WidgetRenderData<'a> {
     pub net_info: &'a NetAdapterInfo,
     pub ping_ms: Option<u32>,
     pub drives: &'a [DriveUsage],
+    pub media: Option<&'a MediaSessionInfo>,
+    pub weather: Option<&'a WeatherData>,
     pub light_theme: bool,
     pub wallpaper_is_light: bool,
     pub is_hovered: bool,
@@ -1380,11 +1391,18 @@ pub fn render_widget(
     match inst.kind.as_str() {
         "mond_clock" => render_mond_clock(c, inst, w, h, data, &pal),
         "mond_vertical_clock" => render_mond_vertical_clock(c, inst, w, h, data, &pal),
+        "dot_matrix_clock" => render_dot_matrix_clock(c, inst, w, h, data, &pal),
+        "world_clock" => render_world_clock(c, inst, w, h, data, &pal),
+        "glyph_clock" => render_glyph_clock(c, inst, w, h, data, &pal),
         "word_clock" => render_word_clock(c, inst, w, h, data, &pal),
+        "month_calendar" => render_month_calendar(c, inst, w, h, data, &pal),
+        "now_playing" => render_now_playing(c, inst, w, h, data, &pal, &mut hits),
+        "weather_card" => render_weather_card(c, inst, w, h, data, &pal),
         "sparkline_graph" => render_sparkline_graph(c, inst, w, h, data, &pal, &mut hits),
         "net_speed_ping" => render_net_speed_ping(c, inst, w, h, data, &pal, &mut hits),
-        "hw_spec_card" => render_hw_spec_card(c, inst, w, h, data, &pal),
         "stats_bars" => render_stats_bars(c, inst, w, h, data, &pal, &mut hits),
+        "storage_drives" => render_storage_drives(c, inst, w, h, data, &pal),
+        "year_countdown" => render_year_countdown(c, inst, w, h, data, &pal),
         "process_monitor" => render_process_monitor(c, inst, w, h, data, &pal, &mut hits),
         "github_heatmap" => render_github_heatmap(c, inst, w, h, data, &pal, &mut hits),
         "cpu_core_grid" => render_cpu_core_grid(c, inst, w, h, data, &pal),
@@ -1694,6 +1712,648 @@ fn render_mond_vertical_clock(
     );
 }
 
+fn render_dot_matrix_clock(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 18.0, data);
+    let (_, _, hm, ap) = format_hm(data.hour24, data.minute, &inst.param);
+    let header_left = format!("{}  {:02} {}", &day_upper(data.dow)[..3], data.day, month_upper(data.month));
+    c.draw_text(
+        &header_left,
+        16.0,
+        11.0,
+        w - 72.0,
+        14.0,
+        FontFamilyKind::Mono,
+        8.2,
+        2,
+        AlignKind::Left,
+        pal.sub_ink,
+        0.74,
+        pal.halo,
+    );
+    if !ap.is_empty() {
+        c.draw_text(
+            ap,
+            w - 56.0,
+            11.0,
+            40.0,
+            14.0,
+            FontFamilyKind::Mono,
+            8.2,
+            2,
+            AlignKind::Right,
+            pal.ink,
+            0.84,
+            pal.halo,
+        );
+    }
+
+    let chars: Vec<char> = hm.chars().collect();
+    let total_cols: f32 = chars.iter().map(|&ch| if ch == ':' { 2.0 } else { 5.0 }).sum::<f32>()
+        + (chars.len().saturating_sub(1) as f32) * 1.6;
+    let pitch = ((w - 44.0) / total_cols.max(1.0)).clamp(3.2, 6.2);
+    let dot_r = pitch * 0.36;
+    let start_x = (w - total_cols * pitch) * 0.5;
+    let start_y = 34.0 + ((h - 46.0) - 7.0 * pitch).max(0.0) * 0.5;
+    let mut cx = start_x;
+    for ch in chars {
+        if ch == ':' {
+            for r in [2.0f32, 4.0] {
+                c.fill_circle(cx + pitch, start_y + (r + 0.5) * pitch, dot_r, pal.ink, 0.96);
+            }
+            cx += pitch * 3.6;
+        } else {
+            let rows = dot_glyph_5x7(ch);
+            for (r, &bits) in rows.iter().enumerate() {
+                for col in 0..5usize {
+                    let on = ((bits >> (4 - col)) & 1) != 0;
+                    c.fill_circle(
+                        cx + (col as f32 + 0.5) * pitch,
+                        start_y + (r as f32 + 0.5) * pitch,
+                        dot_r,
+                        if on { pal.ink } else { pal.sub_ink },
+                        if on { 0.96 } else { 0.14 },
+                    );
+                }
+            }
+            cx += pitch * 6.6;
+        }
+    }
+}
+
+fn render_world_clock(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    let cities = parse_world_cities(&inst.param);
+    let cols = cities.len().max(1);
+    let pad = 16.0;
+    let cw = (w - pad * 2.0) / cols as f32;
+    let is12 = parse_is_12h_param(&inst.param);
+    let utc_min = i32::try_from(data.utc_hour * 60 + data.utc_minute).unwrap_or(0);
+    let local_min = i32::try_from(data.hour24 * 60 + data.minute).unwrap_or(0);
+
+    for (idx, (city, off)) in cities.iter().enumerate() {
+        let x0 = pad + idx as f32 * cw;
+        if idx > 0 {
+            c.line(x0, 16.0, x0, h - 16.0, pal.ink, 0.08, 1.0);
+        }
+        let target_total = utc_min + *off;
+        let hm_min = target_total.rem_euclid(1440) as u32;
+        let hh = hm_min / 60;
+        let mm = hm_min % 60;
+        let day_delta = (target_total.div_euclid(1440)) - ((utc_min + (local_min - utc_min)).div_euclid(1440));
+        let delta_tag = if day_delta > 0 {
+            "+1D"
+        } else if day_delta < 0 {
+            "-1D"
+        } else {
+            "TODAY"
+        };
+        let short_city: String = city.chars().take(7).collect();
+        c.draw_text(
+            &short_city,
+            x0 + 6.0,
+            16.0,
+            cw - 12.0,
+            14.0,
+            FontFamilyKind::Mono,
+            8.2,
+            2,
+            AlignKind::Center,
+            pal.sub_ink,
+            0.78,
+            pal.halo,
+        );
+        let (_, _, hm, ap) = format_hm(hh, mm, if is12 { "12h" } else { "24h" });
+        c.draw_text(
+            &hm,
+            x0 + 4.0,
+            38.0,
+            cw - 8.0,
+            30.0,
+            FontFamilyKind::Mono,
+            18.5,
+            3,
+            AlignKind::Center,
+            pal.ink,
+            0.97,
+            pal.halo,
+        );
+        let sub = if ap.is_empty() {
+            format!("{delta_tag}  UTC{:+.0}", (*off as f32) / 60.0)
+        } else {
+            format!("{ap} · {delta_tag}")
+        };
+        c.draw_text(
+            &sub,
+            x0 + 4.0,
+            h - 32.0,
+            cw - 8.0,
+            16.0,
+            FontFamilyKind::Mono,
+            7.8,
+            1,
+            AlignKind::Center,
+            pal.sub_ink,
+            0.66,
+            pal.halo,
+        );
+    }
+}
+
+fn render_glyph_clock(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, w.min(h) * 0.24, data);
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let rad = (w.min(h) * 0.5 - 16.0).max(36.0);
+    c.stroke_rr(
+        cx - rad,
+        cy - rad,
+        rad * 2.0,
+        rad * 2.0,
+        rad,
+        pal.ink,
+        0.16,
+        1.1,
+    );
+    for tick in 0..60 {
+        let ang = (tick as f32) * (std::f32::consts::TAU / 60.0) - std::f32::consts::FRAC_PI_2;
+        let major = tick % 5 == 0;
+        let r0 = rad - if major { 8.5 } else { 4.2 };
+        let r1 = rad - 2.0;
+        c.line(
+            cx + ang.cos() * r0,
+            cy + ang.sin() * r0,
+            cx + ang.cos() * r1,
+            cy + ang.sin() * r1,
+            pal.ink,
+            if major { 0.85 } else { 0.28 },
+            if major { 1.4 } else { 0.8 },
+        );
+    }
+    let hr_ang = (((data.hour24 % 12) as f32) + (data.minute as f32) / 60.0)
+        * (std::f32::consts::TAU / 12.0)
+        - std::f32::consts::FRAC_PI_2;
+    let min_ang =
+        (data.minute as f32) * (std::f32::consts::TAU / 60.0) - std::f32::consts::FRAC_PI_2;
+    c.line(
+        cx,
+        cy,
+        cx + hr_ang.cos() * (rad * 0.50),
+        cy + hr_ang.sin() * (rad * 0.50),
+        pal.ink,
+        0.96,
+        2.6,
+    );
+    c.line(
+        cx,
+        cy,
+        cx + min_ang.cos() * (rad * 0.74),
+        cy + min_ang.sin() * (rad * 0.74),
+        pal.ink,
+        0.92,
+        1.6,
+    );
+    c.fill_circle(cx, cy, 3.2, pal.ink, 0.98);
+    let (_, _, hm, ap) = format_hm(data.hour24, data.minute, &inst.param);
+    let tag = if ap.is_empty() { hm } else { format!("{hm} {ap}") };
+    c.draw_text(
+        &tag,
+        cx - 42.0,
+        cy + rad * 0.28,
+        84.0,
+        14.0,
+        FontFamilyKind::Mono,
+        8.2,
+        2,
+        AlignKind::Center,
+        pal.sub_ink,
+        0.74,
+        false,
+    );
+}
+
+fn render_month_calendar(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    let sun_first = inst.param.trim().eq_ignore_ascii_case("sun");
+    let grid = month_calendar_grid(data.year, data.month, sun_first);
+    let hdr = format!("{}  {}", month_upper(data.month), data.year);
+    draw_widget_header(c, w, &hdr, day_upper(data.dow), pal, false);
+    let cols_lbl = if sun_first {
+        ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+    } else {
+        ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+    };
+    let pad = 16.0;
+    let cw = (w - pad * 2.0) / 7.0;
+    for (idx, &d) in cols_lbl.iter().enumerate() {
+        c.draw_text(
+            d,
+            pad + idx as f32 * cw,
+            34.0,
+            cw,
+            14.0,
+            FontFamilyKind::Mono,
+            7.5,
+            2,
+            AlignKind::Center,
+            pal.sub_ink,
+            0.62,
+            false,
+        );
+    }
+    let ch = (h - 58.0) / 6.0;
+    for (idx, &day_num) in grid.cells.iter().enumerate() {
+        if day_num == 0 {
+            continue;
+        }
+        let col = (idx % 7) as f32;
+        let row = (idx / 7) as f32;
+        let x = pad + col * cw;
+        let y = 50.0 + row * ch;
+        let today = u32::from(day_num) == data.day;
+        if today {
+            let r = cw.min(ch) * 0.42;
+            c.fill_circle(x + cw * 0.5, y + ch * 0.5, r, pal.ink, 0.94);
+        }
+        c.draw_text(
+            &day_num.to_string(),
+            x,
+            y,
+            cw,
+            ch,
+            FontFamilyKind::Mono,
+            9.5,
+            if today { 3 } else { 1 },
+            AlignKind::Center,
+            if today { if is_light_ink(pal) { 0x0B0B0D } else { 0xF5F5F7 } } else { pal.ink },
+            if today { 0.98 } else { 0.86 },
+            false,
+        );
+    }
+}
+
+fn render_now_playing(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+    hits: &mut Vec<HitZone>,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    let m = data.media;
+    let active = m.is_some_and(|x| x.active && !x.title.trim().is_empty());
+    let title = if active {
+        m.map(|x| x.title.as_str()).unwrap_or("Nothing Playing")
+    } else {
+        "Nothing Playing"
+    };
+    let artist = if active {
+        m.map(|x| x.artist.as_str()).unwrap_or("")
+    } else if inst.param.trim().is_empty() {
+        "Play media to sync SMTC"
+    } else {
+        inst.param.trim()
+    };
+    let playing = m.is_some_and(|x| x.playing);
+    let prog = m.map(|x| x.progress.clamp(0.0, 1.0)).unwrap_or(0.0);
+
+    c.fill_rr(14.0, 16.0, 44.0, 44.0, 10.0, pal.ink, 0.08);
+    c.stroke_rr(14.0, 16.0, 44.0, 44.0, 10.0, pal.ink, 0.16, 1.0);
+    c.fill_circle(36.0, 38.0, 11.0, pal.ink, 0.16);
+    c.fill_circle(36.0, 38.0, 3.2, pal.ink, 0.78);
+
+    c.draw_text(
+        title,
+        68.0,
+        16.0,
+        w - 82.0,
+        22.0,
+        FontFamilyKind::Ui,
+        12.5,
+        2,
+        AlignKind::Left,
+        pal.ink,
+        0.96,
+        pal.halo,
+    );
+    c.draw_text(
+        artist,
+        68.0,
+        38.0,
+        w - 172.0,
+        16.0,
+        FontFamilyKind::Ui,
+        9.5,
+        1,
+        AlignKind::Left,
+        pal.sub_ink,
+        0.78,
+        pal.halo,
+    );
+
+    let bx = w - 96.0;
+    let by = 40.0;
+    let btns = [
+        (bx, "‹‹", WidgetAction::MediaPrev),
+        (bx + 28.0, if playing { "II" } else { "▶" }, WidgetAction::MediaPlayPause),
+        (bx + 56.0, "››", WidgetAction::MediaNext),
+    ];
+    for (x, lbl, act) in btns {
+        let hov = pt_in_rect(data.hover_pt, x, by - 4.0, 24.0, 22.0);
+        if hov {
+            c.fill_rr(x, by - 4.0, 24.0, 22.0, 6.0, pal.ink, 0.14);
+        }
+        c.draw_text(
+            lbl,
+            x,
+            by - 4.0,
+            24.0,
+            22.0,
+            FontFamilyKind::Mono,
+            9.5,
+            2,
+            AlignKind::Center,
+            pal.ink,
+            if hov { 1.0 } else { 0.85 },
+            false,
+        );
+        hits.push(HitZone::new(x, by - 4.0, 24.0, 22.0, act));
+    }
+
+    let bar_y = h - 22.0;
+    let bar_w = w - 28.0;
+    c.fill_rr(14.0, bar_y, bar_w, 4.0, 2.0, pal.ink, 0.12);
+    if prog > 0.01 {
+        c.fill_rr(14.0, bar_y, (bar_w * prog).max(4.0), 4.0, 2.0, pal.ink, 0.90);
+    }
+}
+
+fn render_weather_card(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    let wd = data.weather;
+    let city = wd
+        .map(|x| x.city.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if inst.param.trim().is_empty() || inst.param.trim().eq_ignore_ascii_case("auto") {
+                "LOCAL SKY"
+            } else {
+                inst.param.trim()
+            }
+        });
+    let temp = wd.map(|x| format!("{:.0}°C", x.temp_c)).unwrap_or_else(|| "--°C".into());
+    let cond = wd.map(|x| x.condition.as_str()).unwrap_or("SYNCING");
+    let right_meta = wd
+        .map(|x| format!("WIND {:.0} km/h  ·  UV {:.0}", x.wind_kmh, x.uv_index))
+        .unwrap_or_else(|| "Fetching forecast…".into());
+
+    c.draw_text(
+        &city.to_ascii_uppercase(),
+        16.0,
+        14.0,
+        w - 80.0,
+        15.0,
+        FontFamilyKind::Mono,
+        8.5,
+        2,
+        AlignKind::Left,
+        pal.sub_ink,
+        0.78,
+        pal.halo,
+    );
+    let glyph = wd.map(|x| x.glyph).unwrap_or(WeatherGlyphKind::Sun);
+    let gx = w - 34.0;
+    let gy = 30.0;
+    match glyph {
+        WeatherGlyphKind::Sun => {
+            c.fill_circle(gx, gy, 8.0, pal.ink, 0.92);
+        }
+        WeatherGlyphKind::PartlyCloudy | WeatherGlyphKind::Cloud | WeatherGlyphKind::Fog => {
+            c.fill_rr(gx - 12.0, gy - 2.0, 22.0, 10.0, 5.0, pal.ink, 0.85);
+            if glyph == WeatherGlyphKind::PartlyCloudy {
+                c.fill_circle(gx - 8.0, gy - 5.0, 5.0, pal.ink, 0.65);
+            }
+        }
+        WeatherGlyphKind::Rain | WeatherGlyphKind::Storm | WeatherGlyphKind::Snow => {
+            c.fill_rr(gx - 12.0, gy - 6.0, 22.0, 9.0, 4.5, pal.ink, 0.88);
+            for dx in [-6.0f32, 0.0, 6.0] {
+                c.line(gx + dx, gy + 5.0, gx + dx - 2.0, gy + 11.0, pal.ink, 0.80, 1.4);
+            }
+        }
+    }
+    c.draw_text(
+        &temp,
+        16.0,
+        34.0,
+        104.0,
+        34.0,
+        FontFamilyKind::Mono,
+        25.0,
+        3,
+        AlignKind::Left,
+        pal.ink,
+        0.98,
+        pal.halo,
+    );
+    c.draw_text(
+        cond,
+        122.0,
+        42.0,
+        w - 138.0,
+        20.0,
+        FontFamilyKind::Mono,
+        10.5,
+        2,
+        AlignKind::Left,
+        pal.ink,
+        0.86,
+        pal.halo,
+    );
+    c.draw_text(
+        &right_meta,
+        16.0,
+        h - 28.0,
+        w - 32.0,
+        16.0,
+        FontFamilyKind::Mono,
+        8.2,
+        1,
+        AlignKind::Left,
+        pal.sub_ink,
+        0.68,
+        pal.halo,
+    );
+}
+
+fn render_storage_drives(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    draw_widget_header(c, w, "STORAGE DRIVES", &format!("{} MOUNTED", data.drives.len()), pal, false);
+    if data.drives.is_empty() {
+        c.draw_text(
+            "Scanning fixed drives…",
+            16.0,
+            40.0,
+            w - 32.0,
+            h - 56.0,
+            FontFamilyKind::Mono,
+            9.0,
+            1,
+            AlignKind::Center,
+            pal.sub_ink,
+            0.58,
+            false,
+        );
+        return;
+    }
+    let show = data.drives.len().min(3);
+    let row_h = ((h - 42.0) / show as f32).min(28.0);
+    for (idx, d) in data.drives.iter().take(show).enumerate() {
+        let ry = 36.0 + idx as f32 * row_h;
+        let free_gb = d.total_gb.saturating_sub(d.used_gb);
+        c.draw_text(
+            &d.letter,
+            16.0,
+            ry,
+            26.0,
+            16.0,
+            FontFamilyKind::Mono,
+            9.5,
+            3,
+            AlignKind::Left,
+            pal.ink,
+            0.94,
+            false,
+        );
+        let bx = 46.0;
+        let bw = (w - 156.0).max(60.0);
+        c.fill_rr(bx, ry + 5.0, bw, 6.0, 3.0, pal.ink, 0.12);
+        let frac = (f32::from(d.used_pct.min(100)) / 100.0).clamp(0.02, 1.0);
+        c.fill_rr(bx, ry + 5.0, bw * frac, 6.0, 3.0, pal.ink, 0.90);
+        c.draw_text(
+            &format!("{free_gb}G free"),
+            bx + bw + 8.0,
+            ry,
+            96.0,
+            16.0,
+            FontFamilyKind::Mono,
+            8.5,
+            1,
+            AlignKind::Right,
+            pal.sub_ink,
+            0.78,
+            false,
+        );
+    }
+}
+
+fn render_year_countdown(
+    c: &mut PremulWidgetCanvas,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    data: &WidgetRenderData<'_>,
+    pal: &Palette,
+) {
+    draw_surface(c, inst, w, h, 16.0, data);
+    let (label, target) = parse_countdown_param(&inst.param);
+    let days_left = days_until_date(target, (data.year, data.month, data.day));
+    let right_hdr = if days_left >= 0 {
+        format!("{days_left}D TO {}", label.to_ascii_uppercase())
+    } else {
+        label.to_ascii_uppercase()
+    };
+    draw_widget_header(c, w, &format!("YEAR {}", data.year), &right_hdr, pal, false);
+    let (yp, mp, _, dp) = year_month_day_progress(data.year, data.month, data.day, data.hour24, data.minute);
+    let rows = [("DAY", dp), ("MONTH", mp), ("YEAR", yp)];
+    let row_h = ((h - 46.0) / 3.0).min(28.0);
+    let bx = 72.0;
+    let bw = (w - 134.0).max(64.0);
+    for (idx, (lbl, pct)) in rows.into_iter().enumerate() {
+        let ry = 38.0 + idx as f32 * row_h;
+        c.draw_text(
+            lbl,
+            16.0,
+            ry,
+            52.0,
+            16.0,
+            FontFamilyKind::Mono,
+            8.2,
+            2,
+            AlignKind::Left,
+            pal.sub_ink,
+            0.80,
+            false,
+        );
+        c.fill_rr(bx, ry + 5.0, bw, 6.0, 3.0, pal.ink, 0.12);
+        c.fill_rr(
+            bx,
+            ry + 5.0,
+            (bw * (pct / 100.0)).max(3.0),
+            6.0,
+            3.0,
+            pal.ink,
+            0.92,
+        );
+        c.draw_text(
+            &format!("{pct:.0}%"),
+            bx + bw + 8.0,
+            ry,
+            42.0,
+            16.0,
+            FontFamilyKind::Mono,
+            8.5,
+            2,
+            AlignKind::Right,
+            pal.ink,
+            0.90,
+            false,
+        );
+    }
+}
+
 fn render_word_clock(
     c: &mut PremulWidgetCanvas,
     inst: &WidgetInstance,
@@ -1983,85 +2643,6 @@ fn render_net_speed_ping(
         pal.halo,
     );
     hits.push(HitZone::new(0.0, 64.0, w, h - 64.0, WidgetAction::PingRefresh));
-}
-
-fn render_hw_spec_card(
-    c: &mut PremulWidgetCanvas,
-    inst: &WidgetInstance,
-    w: f32,
-    h: f32,
-    data: &WidgetRenderData<'_>,
-    pal: &Palette,
-) {
-    draw_surface(c, inst, w, h, 16.0, data);
-    let sp = data.hw_specs;
-    let (wrgb, wa) = well_fill(pal);
-    let (rrgb, ra) = well_rim(pal);
-    let cpu_right = if data.sample.cpu_ghz > 0.05 {
-        format!("{:.2}GHz · {}C/{}T", data.sample.cpu_ghz, sp.cores, sp.threads)
-    } else {
-        format!("{}C/{}T", sp.cores, sp.threads)
-    };
-    let rows = [
-        ("CPU", sp.cpu_name.clone(), cpu_right),
-        ("GPU", sp.gpu_name.clone(), format!("{:.0} GB", sp.gpu_vram_gb.max(1.0))),
-        (
-            "SYS",
-            format!("{:.0} GB · {}", sp.ram_total_gb, sp.os_label),
-            format!("UP {}", format_uptime(data.uptime_secs)),
-        ),
-    ];
-    let row_h = (h - 24.0) / 3.0;
-    for (i, (tag, main, right)) in rows.into_iter().enumerate() {
-        let ry = 12.0 + (i as f32) * row_h;
-        if i > 0 {
-            c.line(16.0, ry - 2.0, w - 16.0, ry - 2.0, pal.ink, 0.06, 1.0);
-        }
-        c.fill_rr(16.0, ry + 5.0, 34.0, 17.0, 4.5, wrgb, wa);
-        c.stroke_rr(16.0, ry + 5.0, 34.0, 17.0, 4.5, rrgb, ra, 0.8);
-        c.draw_text(
-            tag,
-            16.0,
-            ry + 5.0,
-            34.0,
-            17.0,
-            FontFamilyKind::Mono,
-            8.0,
-            2,
-            AlignKind::Center,
-            pal.sub_ink,
-            0.85,
-            false,
-        );
-        c.draw_text(
-            &main,
-            58.0,
-            ry + 3.0,
-            w - 172.0,
-            21.0,
-            FontFamilyKind::Ui,
-            10.5,
-            if i == 0 { 2 } else { 1 },
-            AlignKind::Left,
-            pal.ink,
-            if i == 0 { 0.96 } else { 0.86 },
-            pal.halo,
-        );
-        c.draw_text(
-            &right,
-            w - 114.0,
-            ry + 3.0,
-            98.0,
-            21.0,
-            FontFamilyKind::Mono,
-            8.8,
-            1,
-            AlignKind::Right,
-            pal.sub_ink,
-            0.74,
-            false,
-        );
-    }
 }
 
 /// Live Desktop System Stats Card with CPU clock GHz, RAM/GPU/Disk telemetry bars,
@@ -2436,14 +3017,14 @@ fn render_github_heatmap(
         1,
         AlignKind::Right,
         pal.sub_ink,
-        0.46,
+        0.58,
         false,
     );
     for (i, &a) in alphas.iter().enumerate() {
         c.fill_rr(lx + (i as f32) * 8.5, h - 17.5, 6.0, 6.0, 1.0, scol, a);
     }
     c.draw_text(
-        "MORE",
+        &format!("{} DAYS", slice.len()),
         16.0,
         h - 20.0,
         100.0,
@@ -2453,7 +3034,7 @@ fn render_github_heatmap(
         1,
         AlignKind::Left,
         pal.sub_ink,
-        0.46,
+        0.52,
         false,
     );
 }
@@ -2585,6 +3166,8 @@ mod tests {
             hour24: 15,
             minute: 12,
             second: 8,
+            utc_hour: 9,
+            utc_minute: 42,
             sample: &sample,
             sparkline: &spark,
             hw_specs: &hw,
@@ -2592,6 +3175,8 @@ mod tests {
             net_info: &net,
             ping_ms: Some(14),
             drives: &[],
+            media: None,
+            weather: None,
             light_theme: false,
             wallpaper_is_light: false,
             is_hovered: false,

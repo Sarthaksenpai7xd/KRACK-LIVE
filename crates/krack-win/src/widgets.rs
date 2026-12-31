@@ -11,8 +11,9 @@ use crate::strings::to_wide;
 use crate::taskbar::monitor_has_fullscreen;
 use crate::telemetry::SystemTelemetry;
 use crate::widget_providers::{
-    read_hardware_specs, scan_fixed_drives, system_uptime_secs, DriveUsage, HardwareSpecs,
-    MediaSessionWorker, NetFeedWorker, PingWorker, SparklineHistory, WorkerConsumer,
+    scan_fixed_drives, system_uptime_secs, DriveUsage, HardwareSpecs, MediaAction,
+    MediaSessionInfo, MediaSessionWorker, NetFeedWorker, PingWorker, SparklineHistory,
+    WeatherData, WorkerConsumer,
 };
 use crate::widget_providers_v4::{
     CpuCoreGridProvider, ExtendedNetWorker, ProcessEntry, ProcessMonitor,
@@ -24,7 +25,7 @@ use crate::widget_render::{
 use krack_core::telemetry::TelemetrySample;
 use krack_core::widgets::{
     compute_widget_auto_snap, find_catalog, step_widget_scale_pct, SnapGuideLine, SnapRect,
-    WidgetInstance, WidgetsSettings, WIDGET_CATALOG,
+    WeatherGlyphKind, WidgetInstance, WidgetsSettings, WIDGET_CATALOG,
 };
 use krack_core::{Json, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -41,7 +42,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -621,9 +622,29 @@ impl DesktopWidgetsController {
         let need_media = settings
             .widgets
             .iter()
-            .any(|w| w.enabled && w.visibility == "music");
+            .any(|w| w.enabled && (w.visibility == "music" || w.kind == "now_playing"));
         self.media_worker
             .set_enabled_for(WorkerConsumer::Widgets, need_media);
+
+        let weather_cities: Vec<String> = settings
+            .widgets
+            .iter()
+            .filter(|w| w.enabled && w.kind == "weather_card")
+            .map(|w| {
+                let c = w.param.trim();
+                if c.is_empty() {
+                    "auto".into()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
+        self.net_feed.configure_for_cities(
+            WorkerConsumer::Widgets,
+            &weather_cities,
+            false,
+            "",
+        );
 
         if let Some(proc_w) = settings
             .widgets
@@ -686,10 +707,7 @@ impl DesktopWidgetsController {
                 self.sparkline.push(&self.last_sample);
             }
         }
-        if active_kinds.contains("hw_spec_card") && self.hw_specs.is_none() {
-            self.hw_specs = Some(read_hardware_specs(telemetry));
-        }
-        if active_kinds.contains("stats_bars")
+        if (active_kinds.contains("stats_bars") || active_kinds.contains("storage_drives"))
             && self
                 .drives_at
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
@@ -708,10 +726,22 @@ impl DesktopWidgetsController {
         self.windows.retain(|uid, _| keep_uids.contains(uid));
 
         let lt = unsafe { GetLocalTime() };
+        let st_utc = unsafe { GetSystemTime() };
         let uptime_secs = system_uptime_secs();
         let net_info = telemetry.net_adapter_info();
         let ping_ms = self.ping_worker.last_ms();
         let media_info = self.media_worker.info();
+        let weather_sample = active_kinds
+            .contains("weather_card")
+            .then(|| self.net_feed.weather(
+                settings
+                    .widgets
+                    .iter()
+                    .find(|w| w.enabled && w.kind == "weather_card")
+                    .map(|w| w.param.as_str())
+                    .unwrap_or("auto"),
+            ))
+            .flatten();
         let need_battery_gate = settings
             .widgets
             .iter()
@@ -839,6 +869,11 @@ impl DesktopWidgetsController {
 
             let hw_ref = self.hw_specs.as_ref();
             let empty_hw = HardwareSpecs::default();
+            let row_weather = if eff_inst.kind == "weather_card" {
+                self.net_feed.weather(&eff_inst.param).or_else(|| weather_sample.clone())
+            } else {
+                None
+            };
 
             let rdata = WidgetRenderData {
                 year: i32::from(lt.wYear),
@@ -848,6 +883,8 @@ impl DesktopWidgetsController {
                 hour24: u32::from(lt.wHour),
                 minute: u32::from(lt.wMinute),
                 second: u32::from(lt.wSecond),
+                utc_hour: u32::from(st_utc.wHour),
+                utc_minute: u32::from(st_utc.wMinute),
                 sample: &self.last_sample,
                 sparkline: &self.sparkline,
                 hw_specs: hw_ref.unwrap_or(&empty_hw),
@@ -855,6 +892,8 @@ impl DesktopWidgetsController {
                 net_info: &net_info,
                 ping_ms,
                 drives: &self.drives_cache,
+                media: (eff_inst.kind == "now_playing").then_some(&media_info),
+                weather: row_weather.as_ref(),
                 light_theme,
                 wallpaper_is_light: self.wallpaper_is_light,
                 is_hovered: win.hovered,
@@ -1037,11 +1076,14 @@ impl DesktopWidgetsController {
                 "sparkline_graph" | "net_speed_ping" | "stats_bars" | "cpu_core_grid" => {
                     push_ms(1000);
                 }
+                "now_playing" if self.media_worker.info().playing => {
+                    push_ms(1000);
+                }
                 "process_monitor" => {
                     push_ms(2000);
                 }
-                "hw_spec_card" => {
-                    push_ms(5000);
+                "weather_card" | "storage_drives" => {
+                    push_ms(30_000);
                 }
                 _ => {
                     has_minute_aligned = true;
@@ -1352,6 +1394,15 @@ impl DesktopWidgetsController {
             WidgetAction::GithubRefresh => {
                 self.v4_ext_net.force_refresh_github();
             }
+            WidgetAction::MediaPrev => {
+                self.media_worker.send_action(MediaAction::Prev);
+            }
+            WidgetAction::MediaPlayPause => {
+                self.media_worker.send_action(MediaAction::PlayPause);
+            }
+            WidgetAction::MediaNext => {
+                self.media_worker.send_action(MediaAction::Next);
+            }
             WidgetAction::ScaleSave => {
                 if let Some(win) = self.windows.get_mut(uid) {
                     if let Some(pct) = win.preview_scale_pct.take() {
@@ -1435,7 +1486,7 @@ impl DesktopWidgetsController {
             std::thread::sleep(Duration::from_millis(100));
         }
 
-        let hw_specs = read_hardware_specs(telemetry);
+        let hw_specs = HardwareSpecs::default();
         let drives = scan_fixed_drives("");
         let net_info = telemetry.net_adapter_info();
         let ping_ms = self.ping_worker.last_ms();
@@ -1465,6 +1516,25 @@ impl DesktopWidgetsController {
         ];
         let sample_gh: Vec<u8> = (0..182).map(|i| ((i * 7 + (i / 7) * 3) % 5) as u8).collect();
         let sample_cores = [22.0f32, 18.0, 46.0, 12.0, 64.0, 28.0, 10.0, 35.0];
+        let sample_media = MediaSessionInfo {
+            active: true,
+            playing: true,
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            progress: 0.45,
+            elapsed_sec: 108,
+            duration_sec: 243,
+            ..Default::default()
+        };
+        let sample_weather = WeatherData {
+            city: "Tokyo".into(),
+            temp_c: 21.0,
+            condition: "PARTLY".into(),
+            glyph: WeatherGlyphKind::PartlyCloudy,
+            uv_index: 3.0,
+            wind_kmh: 11.0,
+            ..Default::default()
+        };
 
         for (idx, entry) in WIDGET_CATALOG.iter().enumerate() {
             let inst = WidgetInstance::from_catalog(entry, format!("cap_{}", entry.number), 0, 0);
@@ -1476,6 +1546,8 @@ impl DesktopWidgetsController {
                 hour24: u32::from(lt.wHour),
                 minute: u32::from(lt.wMinute),
                 second: u32::from(lt.wSecond),
+                utc_hour: 4,
+                utc_minute: 39,
                 sample: &sample,
                 sparkline: &spark,
                 hw_specs: &hw_specs,
@@ -1483,6 +1555,8 @@ impl DesktopWidgetsController {
                 net_info: &net_info,
                 ping_ms,
                 drives: &drives,
+                media: Some(&sample_media),
+                weather: Some(&sample_weather),
                 light_theme: false,
                 wallpaper_is_light: false,
                 is_hovered: false,
@@ -1623,6 +1697,25 @@ pub fn render_widget_preview_still(
     ];
     let sample_gh: Vec<u8> = (0..182).map(|i| ((i * 7 + (i / 7) * 3) % 5) as u8).collect();
     let sample_cores = [22.0f32, 18.0, 46.0, 12.0, 64.0, 28.0, 10.0, 35.0];
+    let sample_media = MediaSessionInfo {
+        active: true,
+        playing: true,
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        progress: 0.45,
+        elapsed_sec: 108,
+        duration_sec: 243,
+        ..Default::default()
+    };
+    let sample_weather = WeatherData {
+        city: "Tokyo".into(),
+        temp_c: 21.0,
+        condition: "PARTLY".into(),
+        glyph: WeatherGlyphKind::PartlyCloudy,
+        uv_index: 3.0,
+        wind_kmh: 11.0,
+        ..Default::default()
+    };
 
     let rdata = WidgetRenderData {
         year: 2026,
@@ -1632,6 +1725,8 @@ pub fn render_widget_preview_still(
         hour24: 10,
         minute: 9,
         second: 24,
+        utc_hour: 4,
+        utc_minute: 39,
         sample: &sample,
         sparkline: &spark,
         hw_specs: &hw_specs,
@@ -1639,6 +1734,8 @@ pub fn render_widget_preview_still(
         net_info: &net_info,
         ping_ms: Some(12),
         drives: &drives,
+        media: Some(&sample_media),
+        weather: Some(&sample_weather),
         light_theme: false,
         wallpaper_is_light: false,
         is_hovered: false,
@@ -1806,10 +1903,28 @@ fn compute_widget_sig(
             data.net_info.kind.hash(&mut h);
             data.net_info.link_mbps.hash(&mut h);
         }
-        "hw_spec_card" => {
-            (data.uptime_secs / 60).hash(&mut h);
-            data.hw_specs.cpu_name.hash(&mut h);
-            (data.sample.cpu_ghz * 100.0).round().to_bits().hash(&mut h);
+        "now_playing" => {
+            if let Some(m) = data.media {
+                m.active.hash(&mut h);
+                m.playing.hash(&mut h);
+                m.title.hash(&mut h);
+                m.artist.hash(&mut h);
+                (m.progress * 100.0).round().to_bits().hash(&mut h);
+            }
+        }
+        "weather_card" => {
+            if let Some(wd) = data.weather {
+                wd.city.hash(&mut h);
+                wd.condition.hash(&mut h);
+                (wd.temp_c * 10.0).round().to_bits().hash(&mut h);
+            }
+        }
+        "storage_drives" => {
+            for d in data.drives {
+                d.letter.hash(&mut h);
+                d.used_gb.hash(&mut h);
+                d.total_gb.hash(&mut h);
+            }
         }
         "stats_bars" => {
             data.sparkline.cpu.len().hash(&mut h);
@@ -2328,21 +2443,21 @@ mod tests {
         let res = ctrl
             .capture_all_widgets(&temp_dir, &mut tel, 60.0, "video", "")
             .expect("capture_all_widgets should succeed");
-        assert_eq!(res.num_field("count"), Some(10.0));
+        assert_eq!(res.num_field("count"), Some(17.0));
         let sheet = Path::new(res.str_field("contact_sheet").unwrap());
         assert!(sheet.is_file());
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
-    fn renders_preview_still_for_all_10_widgets() {
+    fn renders_preview_still_for_all_17_widgets() {
         let _ = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
                 None,
                 windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
             )
         };
-        assert_eq!(WIDGET_CATALOG.len(), 10);
+        assert_eq!(WIDGET_CATALOG.len(), 17);
         for entry in WIDGET_CATALOG {
             let still = render_widget_preview_still(entry, None)
                 .unwrap_or_else(|| panic!("preview still missing for {}", entry.slug));
@@ -2395,6 +2510,8 @@ mod tests {
                         hour24: 15,
                         minute: 26,
                         second: 0,
+                        utc_hour: 9,
+                        utc_minute: 56,
                         sample: &sample,
                         sparkline: &spark,
                         hw_specs: &hw,
@@ -2402,6 +2519,8 @@ mod tests {
                         net_info: &net,
                         ping_ms: None,
                         drives: &[],
+                        media: None,
+                        weather: None,
                         light_theme: false,
                         wallpaper_is_light: false,
                         is_hovered: false,
@@ -2518,6 +2637,8 @@ mod tests {
             hour24: 15,
             minute: 26,
             second: 0,
+            utc_hour: 9,
+            utc_minute: 56,
             sample: &sample,
             sparkline: &spark,
             hw_specs: &hw,
@@ -2525,6 +2646,8 @@ mod tests {
             net_info: &net,
             ping_ms: None,
             drives: &[],
+            media: None,
+            weather: None,
             light_theme: false,
             wallpaper_is_light: false,
             is_hovered: true,

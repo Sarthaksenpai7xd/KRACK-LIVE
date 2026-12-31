@@ -67,7 +67,7 @@ pub struct WidgetCatalogEntry {
     pub interactive: bool,
 }
 
-/// Curated desktop widgets (`#1, #2, #8, #30, #32, #33, #36, #64, #65, #66`).
+/// Curated desktop widgets (`#1, #2, #3, #4, #5, #8, #10, #20, #24, #30, #32, #36, #40, #55, #64, #65, #66`).
 pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
     WidgetCatalogEntry {
         number: 1,
@@ -98,6 +98,48 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
+        number: 3,
+        slug: "dot_matrix_clock",
+        name: "N-Dot Matrix Clock",
+        category: "clocks",
+        default_w: 268,
+        default_h: 112,
+        default_surface: "nothing",
+        default_accent: 0xF5F5F7,
+        default_param: "12h",
+        param_label: "Time Format (12h / 24h)",
+        summary: "5x7 industrial dot-matrix LED digital timepiece",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
+        number: 4,
+        slug: "world_clock",
+        name: "World Timezones",
+        category: "clocks",
+        default_w: 296,
+        default_h: 116,
+        default_surface: "glass",
+        default_accent: 0xF5F5F7,
+        default_param: "London, Tokyo, New York",
+        param_label: "Cities (comma-separated, up to 3)",
+        summary: "Dual/triple live city clocks with UTC & day offsets",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
+        number: 5,
+        slug: "glyph_clock",
+        name: "Glyph Analog Dial",
+        category: "clocks",
+        default_w: 184,
+        default_h: 184,
+        default_surface: "nothing",
+        default_accent: 0xF5F5F7,
+        default_param: "12h",
+        param_label: "Sub-Readout (12h / 24h)",
+        summary: "Precision 60-tick radial analog watch dial",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
         number: 8,
         slug: "word_clock",
         name: "Typographic Word Clock",
@@ -109,6 +151,48 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         default_param: "",
         param_label: "Prefix Label",
         summary: "Illuminated 11x10 English word clock",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
+        number: 10,
+        slug: "month_calendar",
+        name: "Minimal Calendar",
+        category: "clocks",
+        default_w: 256,
+        default_h: 214,
+        default_surface: "glass",
+        default_accent: 0xF5F5F7,
+        default_param: "mon",
+        param_label: "Week Start (mon / sun)",
+        summary: "Clean monthly calendar grid with highlighted today ring",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
+        number: 20,
+        slug: "now_playing",
+        name: "Now Playing",
+        category: "system",
+        default_w: 300,
+        default_h: 108,
+        default_surface: "obsidian",
+        default_accent: 0xF5F5F7,
+        default_param: "",
+        param_label: "Card Subtitle",
+        summary: "Interactive playback controls & live track timeline",
+        interactive: true,
+    },
+    WidgetCatalogEntry {
+        number: 24,
+        slug: "weather_card",
+        name: "Weather & Wind",
+        category: "github",
+        default_w: 268,
+        default_h: 112,
+        default_surface: "glass",
+        default_accent: 0xF5F5F7,
+        default_param: "auto",
+        param_label: "City Name (or auto)",
+        summary: "Live local weather, vector sky glyph & wind telemetry",
         interactive: false,
     },
     WidgetCatalogEntry {
@@ -140,20 +224,6 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 33,
-        slug: "hw_spec_card",
-        name: "Hardware Spec & Uptime Card",
-        category: "system",
-        default_w: 316,
-        default_h: 112,
-        default_surface: "glass",
-        default_accent: 0xF5F5F7,
-        default_param: "",
-        param_label: "Workstation Tag",
-        summary: "CPU GHz, cores, GPU, RAM & uptime",
-        interactive: false,
-    },
-    WidgetCatalogEntry {
         number: 36,
         slug: "stats_bars",
         name: "System Stats & Bar Graph",
@@ -166,6 +236,34 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         param_label: "Graph Metric (cpu / gpu / ram)",
         summary: "CPU GHz, live bar graphs & telemetry bars",
         interactive: true,
+    },
+    WidgetCatalogEntry {
+        number: 40,
+        slug: "storage_drives",
+        name: "Drives & Storage",
+        category: "system",
+        default_w: 288,
+        default_h: 126,
+        default_surface: "glass",
+        default_accent: 0xF5F5F7,
+        default_param: "",
+        param_label: "Drive Filter (e.g. C,D)",
+        summary: "Monochrome capsule capacity bars for fixed drives",
+        interactive: false,
+    },
+    WidgetCatalogEntry {
+        number: 55,
+        slug: "year_countdown",
+        name: "Year & Day Progress",
+        category: "clocks",
+        default_w: 284,
+        default_h: 132,
+        default_surface: "nothing",
+        default_accent: 0xF5F5F7,
+        default_param: "Next Year,2027-01-01",
+        param_label: "Target (Label,YYYY-MM-DD)",
+        summary: "Live Day/Month/Year completion bars & target countdown",
+        interactive: false,
     },
     WidgetCatalogEntry {
         number: 64,
@@ -228,11 +326,18 @@ pub fn canonical_widget_slug(raw: &str) -> &str {
     match trimmed {
         "mond-clock" => "mond_clock",
         "mond-vertical-clock" | "vertical_clock" | "mond_vertical" => "mond_vertical_clock",
+        "dot-matrix-clock" | "ndot_clock" => "dot_matrix_clock",
+        "world-clock" => "world_clock",
+        "glyph-clock" | "analog_clock" => "glyph_clock",
         "word-clock" => "word_clock",
+        "calendar" | "month-calendar" => "month_calendar",
+        "now-playing" | "media" | "spotify" => "now_playing",
+        "weather" | "weather-card" => "weather_card",
         "sparkline" | "system_sparkline" | "stats_sparkline" => "sparkline_graph",
         "net_speed" | "network_speed" => "net_speed_ping",
-        "hardware_spec" | "hw_spec" | "sys_info" => "hw_spec_card",
         "system_stats" | "stats" => "stats_bars",
+        "drives" | "storage" | "disk_drives" => "storage_drives",
+        "countdown" | "year_progress" => "year_countdown",
         "top_processes" | "processes" => "process_monitor",
         "github" | "github_contributions" => "github_heatmap",
         "cpu_cores" | "core_matrix" => "cpu_core_grid",
@@ -1266,7 +1371,10 @@ pub fn is_borderless_clock_widget(kind: &str) -> bool {
 
 /// Returns true if the given widget slug accepts a `12h` / `24h` time-format parameter.
 pub fn is_clock_format_widget(kind: &str) -> bool {
-    is_borderless_clock_widget(kind)
+    matches!(
+        canonical_widget_slug(kind),
+        "mond_clock" | "mond_vertical_clock" | "dot_matrix_clock" | "glyph_clock"
+    )
 }
 
 /// Parses common user strings requesting 12-hour AM/PM clock display.
@@ -1861,10 +1969,10 @@ mod tests {
 
     #[test]
     fn catalog_contains_curated_widgets() {
-        let expected: [u8; 10] = [1, 2, 8, 30, 32, 33, 36, 64, 65, 66];
+        let expected: [u8; 17] = [1, 2, 3, 4, 5, 8, 10, 20, 24, 30, 32, 36, 40, 55, 64, 65, 66];
         let mut actual: Vec<u8> = WIDGET_CATALOG.iter().map(|e| e.number).collect();
         actual.sort_unstable();
-        assert_eq!(actual.len(), 10);
+        assert_eq!(actual.len(), 17);
         assert_eq!(actual.as_slice(), &expected);
         for e in WIDGET_CATALOG {
             assert_eq!(find_catalog(e.slug).map(|c| c.number), Some(e.number));
