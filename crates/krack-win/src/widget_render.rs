@@ -1059,10 +1059,10 @@ fn resolve_palette(inst: &WidgetInstance, data: &WidgetRenderData<'_>) -> Palett
         (0x0B0B0D, 0x52525B)
     };
     Palette {
-        ink,
+        ink: inst.color_rgb.unwrap_or(ink),
         sub_ink,
         halo: surf == "clear",
-        accent: inst.accent_rgb,
+        accent: inst.color_rgb.unwrap_or(inst.accent_rgb),
     }
 }
 
@@ -1441,6 +1441,7 @@ fn render_mond_clock(
     pal: &Palette,
 ) {
     draw_surface(c, inst, w, _h, 16.0, data);
+    let (day_col, date_col, time_col) = inst.resolve_element_colors(pal.ink);
     let spaced_day: String = day_upper(data.dow)
         .chars()
         .map(|ch| ch.to_string())
@@ -1460,7 +1461,7 @@ fn render_mond_clock(
         false,
         1,
         1,
-        pal.ink,
+        day_col,
         0.97,
         pal.halo,
         anurati.as_ref(),
@@ -1486,7 +1487,7 @@ fn render_mond_clock(
         false,
         1,
         1,
-        pal.ink,
+        date_col,
         0.92,
         pal.halo,
         None,
@@ -1514,7 +1515,7 @@ fn render_mond_clock(
         false,
         1,
         1,
-        signal_col(pal),
+        time_col,
         0.96,
         pal.halo,
         None,
@@ -1530,6 +1531,7 @@ fn render_mond_vertical_clock(
     pal: &Palette,
 ) {
     draw_surface(c, inst, w, h, 14.0, data);
+    let (day_col, date_col, time_col) = inst.resolve_element_colors(pal.ink);
     let electro = has_electroharmonix(c.dwrite.as_ref());
     let anurati = if electro {
         None
@@ -1575,7 +1577,7 @@ fn render_mond_vertical_clock(
             false,
             1,
             1,
-            pal.ink,
+            day_col,
             0.97,
             pal.halo,
             anurati.as_ref(),
@@ -1595,7 +1597,7 @@ fn render_mond_vertical_clock(
         false,
         0,
         1,
-        pal.ink,
+        date_col,
         0.96,
         pal.halo,
         None,
@@ -1619,7 +1621,7 @@ fn render_mond_vertical_clock(
         false,
         0,
         1,
-        signal_col(pal),
+        time_col,
         0.96,
         pal.halo,
         None,

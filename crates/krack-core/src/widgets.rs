@@ -426,6 +426,10 @@ pub struct WidgetInstance {
     pub opacity_pct: u8,
     pub surface: String,
     pub accent_rgb: u32,
+    pub color_rgb: Option<u32>,
+    pub day_rgb: Option<u32>,
+    pub date_rgb: Option<u32>,
+    pub time_rgb: Option<u32>,
     pub text_mode: String,
     pub visibility: String,
     pub param: String,
@@ -446,6 +450,10 @@ impl WidgetInstance {
             opacity_pct: if entry.default_surface == "clear" { 0 } else { 85 },
             surface: entry.default_surface.into(),
             accent_rgb: entry.default_accent,
+            color_rgb: None,
+            day_rgb: None,
+            date_rgb: None,
+            time_rgb: None,
             text_mode: "auto".into(),
             visibility: "always".into(),
             param: entry.default_param.into(),
@@ -453,6 +461,9 @@ impl WidgetInstance {
     }
 
     pub fn effective_surface(&self) -> &'static str {
+        if is_borderless_clock_widget(&self.kind) {
+            return "clear";
+        }
         match self.surface.as_str() {
             "glass" => "glass",
             "nothing" => "nothing",
@@ -476,6 +487,17 @@ impl WidgetInstance {
         )
     }
 
+    /// Resolves `(weekday, date, time)` RGB colors using whole-widget tint (`color_rgb`)
+    /// and Rainmeter-style per-element overrides (`day_rgb`, `date_rgb`, `time_rgb`).
+    pub fn resolve_element_colors(&self, auto_ink: u32) -> (u32, u32, u32) {
+        let base = self.color_rgb.unwrap_or(auto_ink) & 0x00FF_FFFF;
+        (
+            self.day_rgb.unwrap_or(base) & 0x00FF_FFFF,
+            self.date_rgb.unwrap_or(base) & 0x00FF_FFFF,
+            self.time_rgb.unwrap_or(base) & 0x00FF_FFFF,
+        )
+    }
+
     pub fn json(&self) -> Json {
         let mut obj = Json::object();
         obj.set("uid", self.uid.clone())
@@ -488,11 +510,21 @@ impl WidgetInstance {
             .set("monitor", self.monitor.clone())
             .set("scale_pct", f64::from(self.scale_pct))
             .set("opacity_pct", f64::from(self.opacity_pct))
-            .set("surface", self.surface.clone())
+            .set("surface", self.effective_surface().to_string())
             .set("accent_rgb", f64::from(self.accent_rgb))
             .set("text_mode", self.text_mode.clone())
             .set("visibility", self.visibility.clone())
             .set("param", self.param.clone());
+        for (key, val) in [
+            ("color_rgb", self.color_rgb),
+            ("day_rgb", self.day_rgb),
+            ("date_rgb", self.date_rgb),
+            ("time_rgb", self.time_rgb),
+        ] {
+            if let Some(rgb) = val {
+                obj.set(key, f64::from(rgb & 0x00FF_FFFF));
+            }
+        }
         obj
     }
 
@@ -557,7 +589,9 @@ impl WidgetInstance {
             out.opacity_pct = n.round().clamp(0.0, 100.0) as u8;
         }
         let surface = field(value, "surface", "auto")?.to_ascii_lowercase();
-        out.surface = if WIDGET_SURFACES.iter().any(|&(s, _)| s == surface) {
+        out.surface = if is_borderless_clock_widget(&out.kind) {
+            "clear".into()
+        } else if WIDGET_SURFACES.iter().any(|&(s, _)| s == surface) {
             surface
         } else {
             "auto".into()
@@ -570,6 +604,19 @@ impl WidgetInstance {
                 return Err(Error::new("invalid widget accent_rgb"));
             }
             out.accent_rgb = (n.round().clamp(0.0, 16_777_215.0) as u32) & 0x00FF_FFFF;
+        }
+        for (key, dst) in [
+            ("color_rgb", &mut out.color_rgb),
+            ("day_rgb", &mut out.day_rgb),
+            ("date_rgb", &mut out.date_rgb),
+            ("time_rgb", &mut out.time_rgb),
+        ] {
+            if let Some(v) = value.get(key) {
+                if v.as_f64().is_some_and(|n| n.is_finite()) {
+                    let n = v.as_f64().unwrap_or(0.0);
+                    *dst = Some((n.round().clamp(0.0, 16_777_215.0) as u32) & 0x00FF_FFFF);
+                }
+            }
         }
         let text_mode = field(value, "text_mode", "auto")?.to_ascii_lowercase();
         out.text_mode = if matches!(text_mode.as_str(), "auto" | "light" | "dark") {
@@ -1198,9 +1245,17 @@ pub fn parse_world_cities(param: &str) -> Vec<(String, i32)> {
 }
 
 /// 5x7 monochrome dot-matrix bitmap (`[u8; 7]`, low 5 bits `0b10000` = leftmost pixel).
+/// Returns true if the given widget slug is strictly borderless (no card/glass box option).
+pub fn is_borderless_clock_widget(kind: &str) -> bool {
+    matches!(
+        canonical_widget_slug(kind),
+        "mond_clock" | "mond_vertical_clock"
+    )
+}
+
 /// Returns true if the given widget slug accepts a `12h` / `24h` time-format parameter.
 pub fn is_clock_format_widget(kind: &str) -> bool {
-    matches!(kind, "mond_clock" | "mond_vertical_clock")
+    is_borderless_clock_widget(kind)
 }
 
 /// Parses common user strings requesting 12-hour AM/PM clock display.
@@ -1886,10 +1941,10 @@ mod tests {
                 .push(WidgetInstance::from_catalog(entry, "w_stats".into(), 48, 52));
         }
         s.global_locked = true;
-        s.widgets[0].accent_rgb = 0xEF4444;
         s.widgets[0].scale_pct = 135;
         s.widgets[0].opacity_pct = 42;
-        s.widgets[0].surface = "glass".into();
+        s.widgets[0].color_rgb = Some(0xE8E8EE);
+        s.widgets[1].surface = "obsidian".into();
         let parsed = WidgetsSettings::parse(&Json::parse(&s.json().dump()).unwrap()).unwrap();
         assert_eq!(parsed, s);
     }
@@ -2207,5 +2262,29 @@ mod tests {
         assert_eq!(settings.widgets.len(), 1);
         assert_eq!(settings.widgets[0].kind, "mond_clock");
         assert_eq!(settings.widgets[0].x, 100);
+    }
+
+    #[test]
+    fn mond_clocks_are_always_borderless_and_support_element_colors() {
+        let raw = Json::parse(
+            r#"{
+                "uid": "mond_clock_1",
+                "kind": "mond_clock",
+                "surface": "glass",
+                "color_rgb": 14474460,
+                "day_rgb": 16777215,
+                "time_rgb": 11513775
+            }"#,
+        )
+        .unwrap();
+        let inst = WidgetInstance::parse(&raw).unwrap();
+        assert_eq!(inst.effective_surface(), "clear");
+        assert_eq!(inst.surface, "clear");
+        assert_eq!(
+            inst.resolve_element_colors(0xF5F5F7),
+            (0xFFFFFF, 14474460, 11513775)
+        );
+        let round = WidgetInstance::parse(&inst.json()).unwrap();
+        assert_eq!(round, inst);
     }
 }

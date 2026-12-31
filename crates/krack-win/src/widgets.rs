@@ -1635,6 +1635,10 @@ fn compute_widget_sig(
     inst.surface.hash(&mut h);
     inst.opacity_pct.hash(&mut h);
     inst.accent_rgb.hash(&mut h);
+    inst.color_rgb.hash(&mut h);
+    inst.day_rgb.hash(&mut h);
+    inst.date_rgb.hash(&mut h);
+    inst.time_rgb.hash(&mut h);
     inst.scale_pct.hash(&mut h);
     inst.text_mode.hash(&mut h);
     inst.param.hash(&mut h);
@@ -2220,6 +2224,10 @@ mod tests {
             for dow in 0..7u32 {
                 for param in ["24h", "12h"] {
                     let mut inst = WidgetInstance::from_catalog(entry, "mc_test".into(), 0, 0);
+                    inst.surface = "glass".into();
+                    inst.color_rgb = Some(0xD8D8DC);
+                    inst.day_rgb = Some(0xFFFFFF);
+                    inst.time_rgb = Some(0xA4A4AC);
                     inst.param = param.into();
                     let (bw, bh) = (f32::from(entry.default_w), f32::from(entry.default_h));
                     let mut dib = WidgetDib::new(bw as i32, bh as i32).expect("dib");
@@ -2253,6 +2261,11 @@ mod tests {
                     let _ = render_widget(&mut canvas, &inst, bw, bh, &rdata);
                     canvas.end();
                     let bgra = dib.copy_bgra();
+                    let corner_idx = ((2usize * (bw as usize)) + 2usize) * 4 + 3;
+                    assert!(
+                        bgra[corner_idx] <= 4,
+                        "mond clock must stay borderless even when surface=glass"
+                    );
                     let lit = bgra.chunks_exact(4).filter(|p| p[3] > 80).count();
                     assert!(lit > 300, "slug={slug} dow={dow} param={param} rendered too few pixels: {lit}");
                 }
