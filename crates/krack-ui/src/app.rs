@@ -4,7 +4,8 @@ use crate::layout::{
     BTN_EXP_DRIVE_BASE, BTN_EXP_ICON_BASE, BTN_EXP_RESTORE, BTN_FOOTER_AUTO_OPT,
     BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_TILE_BASE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
-    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_REMOVE_DUPLICATES, BTN_TOPBAR_GLOW_CUSTOM,
+    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
+    BTN_REMOVE_DUPLICATES, BTN_TOPBAR_GLOW_CUSTOM,
     BTN_TOPBAR_HOTKEY, BTN_TOPBAR_HOTKEY_CLEAR, BTN_TOPBAR_MOVEPOS_BASE, BTN_TOPBAR_POS_BASE,
     BTN_TOPBAR_PREVIEW_MODE, BTN_TOPBAR_SUBTAB_BEHAVIOR, BTN_TOPBAR_SUBTAB_STYLE,
     BTN_TOPBAR_TRIGGER_BASE, CHK_EXP_COMPACT_TABS, CHK_EXP_DIVIDERS, CHK_EXP_ENABLED,
@@ -555,6 +556,7 @@ struct App {
     selected_output: String,
     fit: String,
     rotation: u16,
+    dark_theme: bool,
     monitor_mode: String,
     startup_enabled: bool,
     selection_error: String,
@@ -955,6 +957,7 @@ impl App {
             selected_output: String::new(),
             fit: "fill".into(),
             rotation: 0,
+            dark_theme: true,
             monitor_mode: "per-monitor".into(),
             startup_enabled: false,
             selection_error: String::new(),
@@ -1198,7 +1201,8 @@ impl App {
     }
 
     fn apply_dark_chrome(&self) {
-        let dark: BOOL = BOOL(1);
+        let dark: BOOL = BOOL(i32::from(self.dark_theme));
+        let pal = render::ui_palette(self.dark_theme);
         if unsafe {
             DwmSetWindowAttribute(
                 self.window,
@@ -1218,9 +1222,9 @@ impl App {
                 )
             };
         }
-        let caption = COLORREF(0x000A0A0A);
-        let caption_text = COLORREF(0x00DBDBDB);
-        let border = COLORREF(0x00393837);
+        let caption = COLORREF(pal.bg);
+        let caption_text = COLORREF(pal.text);
+        let border = COLORREF(pal.border);
         let corner: u32 = 2;
         let _ = unsafe {
             DwmSetWindowAttribute(
@@ -1386,6 +1390,8 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "Adaptive", BTN_PREF_PROF_ADAPTIVE),
         (Kind::Button, "Eco", BTN_PREF_PROF_ECO),
         (Kind::Button, "Cinema", BTN_PREF_PROF_CINEMA),
+        (Kind::Button, "Dark", BTN_PREF_THEME_DARK),
+        (Kind::Button, "White", BTN_PREF_THEME_WHITE),
         (Kind::Button, "Preview: Expanded", BTN_TOPBAR_PREVIEW_MODE),
         (Kind::Button, "Start", BTN_DESKTOP_TAB_SM),
         (Kind::Button, "Panels", BTN_DESKTOP_TAB_PANELS),
@@ -2747,6 +2753,7 @@ impl App {
             .set("path", self.path.clone())
             .set("output", self.selected_output.clone())
             .set("fit", self.fit.clone())
+            .set("ui_theme", if self.dark_theme { "dark" } else { "white" })
             .set("rotation", f64::from(self.rotation))
             .set("monitor_mode", self.monitor_mode.clone())
             .set("settings", self.settings.json());
@@ -2813,6 +2820,7 @@ impl App {
             self.path = text(selection, "path", "");
             self.selected_output = text(selection, "output", "");
             self.fit = text(selection, "fit", "fill");
+            self.dark_theme = text(selection, "ui_theme", "dark") != "white";
             let rot = number(selection, "rotation") as u16;
             self.rotation = if matches!(rot, 0 | 90 | 180 | 270) { rot } else { 0 };
             let mode = text(selection, "monitor_mode", "per-monitor");
@@ -3276,6 +3284,8 @@ impl App {
             BTN_PREF_PROF_ADAPTIVE,
             BTN_PREF_PROF_ECO,
             BTN_PREF_PROF_CINEMA,
+            BTN_PREF_THEME_DARK,
+            BTN_PREF_THEME_WHITE,
             BTN_TOPBAR_PREVIEW_MODE,
             BTN_TOPBAR_SUBTAB_STYLE,
             BTN_TOPBAR_SUBTAB_BEHAVIOR,
@@ -4578,8 +4588,6 @@ impl App {
             prefs_tab: self.prefs_tab,
             library_count: self.library_view.len() as i32,
             library_total: self.library.entries.len() as i32,
-            running: self.running,
-            playing: self.playback_active,
             busy: self.busy,
             error: self.selection_error.clone(),
             fit: self.fit.clone(),
@@ -4748,6 +4756,7 @@ impl App {
         view.exp_drive_shape = self.explorer.drive_shape.clone();
         view.exp_icon_style = self.explorer.icon_style.clone();
         view.exp_compact_tabs = self.explorer.compact_tabs;
+        view.dark_theme = self.dark_theme;
         view.sm_username = std::env::var("USERNAME")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -4810,12 +4819,14 @@ impl App {
     }
 
     fn paint_widget(&mut self, widget: &Widget) {
+        let pal = render::ui_palette(self.dark_theme);
         let mut component = Component {
             id: widget.id,
             enabled: widget.enabled,
             focus: self.focused == widget.id,
             hover: self.hovered == widget.id,
             pressed: self.pressed == widget.id,
+            dark: self.dark_theme,
             label: widget.text.clone(),
             value: widget.value,
             low: widget.low,
@@ -4852,33 +4863,27 @@ impl App {
                 render::dropdown(&mut self.canvas, rect, &component);
             }
             Kind::Edit => {
-                self.canvas.fill_rgba(
+                self.canvas.fill(
                     rect,
-                    render::WHITE,
                     if !component.enabled {
-                        0.020
+                        pal.panel
                     } else if component.hover || component.focus {
-                        0.068
+                        pal.raised
                     } else {
-                        0.045
+                        pal.bg
                     },
                     8.0,
                 );
-                if component.focus {
-                    self.canvas.line_rgba(
-                        rect.x + 8.0,
-                        rect.bottom() - 1.0,
-                        rect.right() - 8.0,
-                        rect.bottom() - 1.0,
-                        render::WHITE,
-                        0.72,
-                        1.5,
-                    );
-                }
+                self.canvas.border(
+                    rect,
+                    if component.focus { pal.selected_border } else { pal.border },
+                    1.0,
+                    8.0,
+                );
                 if component.focus && widget.select_all {
                     self.canvas.fill(
                         Rect::new(rect.x + 8.0, rect.y + 6.0, rect.w - 16.0, rect.h - 12.0),
-                        render::SURFACE_ACTIVE,
+                        pal.raised,
                         5.0,
                     );
                 }
@@ -4892,11 +4897,11 @@ impl App {
                     Rect::new(rect.x + 12.0, rect.y, rect.w - 24.0, rect.h),
                     11.5,
                     if !widget.enabled {
-                        render::FAINT
+                        pal.faint
                     } else if widget.text.is_empty() {
-                        render::MUTED
+                        pal.text2
                     } else {
-                        render::TEXT
+                        pal.text
                     },
                     false,
                     false,
@@ -4908,7 +4913,7 @@ impl App {
                         rect.y + 7.0,
                         caret,
                         rect.y + rect.h - 7.0,
-                        render::WHITE,
+                        pal.text,
                         1.2,
                     );
                 }
@@ -4924,9 +4929,9 @@ impl App {
                     rect,
                     size,
                     if widget.id == STATUS_TITLE {
-                        render::TEXT
+                        pal.text
                     } else {
-                        render::TEXT2
+                        pal.text2
                     },
                     widget.id == STATUS_TITLE,
                     false,
@@ -4941,7 +4946,7 @@ impl App {
                         "No active widgets · Pick one above and click + Add Widget",
                         rect,
                         10.5,
-                        render::MUTED,
+                        pal.text2,
                         false,
                         true,
                     );
@@ -5010,19 +5015,19 @@ impl App {
                         }
                     } else if widget.id == LST_WGT_CATALOG || widget.id == LST_WGT_ACTIVE {
                         if component.selected {
-                            self.canvas.fill_rgba(item, render::WHITE, 0.088, 10.0);
-                            self.canvas.fill(
-                                Rect::new(item.x + 2.0, item.y + 9.0, 2.5, item.h - 18.0),
-                                render::WHITE,
-                                1.2,
-                            );
+                            render::draw_selected_state(&mut self.canvas, item, &pal, 10.0, component.focus);
                         } else if component.hover {
-                            self.canvas.fill_rgba(item, render::WHITE, 0.042, 10.0);
+                            self.canvas.fill(item, pal.raised, 10.0);
                         }
                         let is_cat = widget.id == LST_WGT_CATALOG;
                         let thumb_w = if is_cat { 74.0 } else { 60.0 };
                         let thumb_box = Rect::new(item.x + 10.0, item.y + 5.0, thumb_w, item.h - 10.0);
-                        self.canvas.fill_rgba(thumb_box, render::PURE_BLACK, 0.45, 7.0);
+                        self.canvas.fill_rgba(
+                            thumb_box,
+                            render::PURE_BLACK,
+                            if self.dark_theme { 0.45 } else { 0.85 },
+                            7.0,
+                        );
                         let (title, subtitle, badge, thumb_key): (String, String, &'static str, Option<String>) = if is_cat {
                             match self.wgt_catalog_view.get(index as usize).and_then(|&ei| WIDGET_CATALOG.get(ei)) {
                                 Some(entry) => {
@@ -5082,9 +5087,9 @@ impl App {
                             Rect::new(tx, title_y, tw, 17.0),
                             11.5,
                             if component.selected {
-                                render::WHITE
+                                pal.selected_text
                             } else {
-                                render::TEXT
+                                pal.text
                             },
                             component.selected,
                             false,
@@ -5093,11 +5098,7 @@ impl App {
                             &subtitle,
                             Rect::new(tx, sub_y, (item.right() - tx - 10.0).max(40.0), 15.0),
                             9.5,
-                            if component.selected {
-                                render::TEXT2
-                            } else {
-                                render::MUTED
-                            },
+                            pal.text2,
                             false,
                             false,
                         );
@@ -5107,9 +5108,9 @@ impl App {
                                 Rect::new(item.right() - badge_w - 8.0, title_y, badge_w, 16.0),
                                 9.0,
                                 if badge == "ACTIVE" || badge == "ON" {
-                                    render::WHITE
+                                    pal.text
                                 } else {
-                                    render::MUTED
+                                    pal.text2
                                 },
                                 true,
                                 true,
@@ -5117,14 +5118,9 @@ impl App {
                         }
                     } else {
                         if component.selected {
-                            self.canvas.fill_rgba(item, render::WHITE, 0.088, 8.0);
-                            self.canvas.fill(
-                                Rect::new(item.x + 2.0, item.y + 7.0, 2.5, item.h - 14.0),
-                                render::WHITE,
-                                1.2,
-                            );
+                            render::draw_selected_state(&mut self.canvas, item, &pal, 8.0, component.focus);
                         } else if component.hover {
-                            self.canvas.fill_rgba(item, render::WHITE, 0.042, 8.0);
+                            self.canvas.fill(item, pal.raised, 8.0);
                         }
                         let (badge, title_text) =
                             if (widget.id == LST_WGT_CATALOG || widget.id == LST_WGT_ACTIVE)
@@ -5143,7 +5139,7 @@ impl App {
                             &badge,
                             Rect::new(item.x + 10.0, item.y, badge_w, item.h),
                             9.5,
-                            render::MUTED,
+                            pal.text2,
                             false,
                             false,
                         );
@@ -5157,9 +5153,9 @@ impl App {
                             ),
                             11.5,
                             if component.selected {
-                                render::WHITE
+                                pal.selected_text
                             } else {
-                                render::TEXT2
+                                pal.text2
                             },
                             component.selected,
                             false,
@@ -5178,10 +5174,9 @@ impl App {
                     let max_top = (total - rows).max(1) as f32;
                     let frac = (widget.top as f32 / max_top).clamp(0.0, 1.0);
                     let thumb_y = rect.y + 4.0 + frac * (track_h - thumb_h);
-                    self.canvas.fill_rgba(
+                    self.canvas.fill(
                         Rect::new(rect.right() - 4.0, thumb_y, 3.0, thumb_h),
-                        render::MUTED,
-                        0.55,
+                        pal.border,
                         1.5,
                     );
                 }
@@ -5248,6 +5243,8 @@ impl App {
                         && self.control(PRESET_COMBO).map(|c| c.selected) == Some(1))
                     || (widget.id == BTN_PREF_PROF_CINEMA
                         && self.control(PRESET_COMBO).map(|c| c.selected) == Some(2))
+                    || (widget.id == BTN_PREF_THEME_DARK && self.dark_theme)
+                    || (widget.id == BTN_PREF_THEME_WHITE && !self.dark_theme)
                     || (widget.id == BTN_TOPBAR_PREVIEW_MODE && self.top_bar_preview_expanded)
                     || TOP_BAR_MODES.iter().enumerate().any(|(i, &(m, _))| {
                         TOPBAR_MODE_IDS.get(i).copied() == Some(widget.id) && self.top_bar.mode == m
@@ -5390,31 +5387,26 @@ impl App {
                 if total > viewport.h {
                     let thumb = (24.0f32).max(viewport.h * viewport.h / total);
                     let y = viewport.y + (viewport.h - thumb) * offset / (total - viewport.h);
+                    let pal = render::ui_palette(self.dark_theme);
                     self.canvas.fill(
                         Rect::new(viewport.x + viewport.w - 5.0, y, 4.0, thumb),
-                        render::LINE,
+                        pal.border,
                         2.0,
                     );
                 }
             }
             if self.popup != 0 {
                 if let Some(widget) = self.control(self.popup).cloned() {
+                    let pal = render::ui_palette(self.dark_theme);
                     let rect = self.popup_rect;
                     self.canvas.fill_rgba(
                         Rect::new(rect.x + 2.0, rect.y + 4.0, rect.w, rect.h),
-                        render::PURE_BLACK,
+                        pal.bg,
                         0.45,
                         9.0,
                     );
-                    self.canvas.fill(rect, render::SURFACE, 9.0);
-                    self.canvas.border_sunlit(
-                        rect,
-                        9.0,
-                        1.0,
-                        (render::WHITE, 0.35),
-                        (render::WHITE, 0.14),
-                        (render::WHITE, 0.05),
-                    );
+                    self.canvas.fill(rect, pal.panel, 9.0);
+                    self.canvas.border(rect, pal.border, 1.0, 9.0);
                     self.canvas.clip(rect);
                     for index in self.popup_top..widget.items.len() as i32 {
                         if index >= self.popup_top + 8 {
@@ -5427,16 +5419,16 @@ impl App {
                             32.0,
                         );
                         if index == self.popup_selected {
-                            self.canvas.fill(row, render::SURFACE_ACTIVE, 6.0);
+                            render::draw_selected_state(&mut self.canvas, row, &pal, 6.0, false);
                         }
                         self.canvas.label(
                             &widget.items[index as usize],
                             Rect::new(row.x + 10.0, row.y, row.w - 20.0, row.h),
                             11.5,
                             if index == self.popup_selected {
-                                render::WHITE
+                                pal.selected_text
                             } else {
-                                render::TEXT2
+                                pal.text2
                             },
                             index == self.popup_selected,
                             false,
@@ -5453,6 +5445,7 @@ impl App {
                         self.scene.height,
                         info,
                         &self.update_install_state,
+                        self.dark_theme,
                         self.update_modal_hover,
                         self.update_modal_pressed,
                     );
@@ -5464,6 +5457,7 @@ impl App {
                     apply_start_menu: self.setup_draft.apply_start_menu,
                     auto_optimize_wallpapers: self.setup_draft.auto_optimize_wallpapers,
                     is_win11: krack_win::session::windows_build() >= 22000,
+                    dark_theme: self.dark_theme,
                     hover_hit: self.setup_modal_hover,
                     pressed_hit: self.setup_modal_pressed,
                 };
@@ -5514,6 +5508,7 @@ impl App {
                     text: &self.web_url_input,
                     status_hint: &hint,
                     is_valid,
+                    dark_theme: self.dark_theme,
                     hover_hit: self.web_url_hover,
                     pressed_hit: self.web_url_pressed,
                     preview_loading: is_valid && self.web_modal_preview_loading,
@@ -6832,6 +6827,16 @@ impl App {
             if id == INSPECTOR_PLAYBACK || id == INSPECTOR_ADJUST {
                 self.inspector_tab = id - INSPECTOR_PLAYBACK;
                 self.place();
+                return;
+            }
+            if id == BTN_PREF_THEME_DARK || id == BTN_PREF_THEME_WHITE {
+                let dark = id == BTN_PREF_THEME_DARK;
+                if self.dark_theme != dark {
+                    self.dark_theme = dark;
+                    self.apply_dark_chrome();
+                    self.save();
+                    self.repaint();
+                }
                 return;
             }
             if id == BTN_PREFS_TAB_GENERAL || id == BTN_PREFS_TAB_AUTOMATION {
@@ -11649,6 +11654,8 @@ mod wiring_tests {
             BTN_PREF_PROF_ADAPTIVE,
             BTN_PREF_PROF_ECO,
             BTN_PREF_PROF_CINEMA,
+            BTN_PREF_THEME_DARK,
+            BTN_PREF_THEME_WHITE,
             BTN_TOPBAR_PREVIEW_MODE,
             CHK_TOPBAR_ENABLED,
             BTN_TOPBAR_RESTORE,

@@ -146,6 +146,8 @@ pub const CHK_TOPBAR_FOCUS: i32 = 910;
 pub const CMB_LIB_AUTOROTATE: i32 = 911;
 pub const BTN_LIB_SHUFFLE: i32 = 912;
 pub const BTN_LIB_NEXT: i32 = 913;
+pub const BTN_PREF_THEME_DARK: i32 = 914;
+pub const BTN_PREF_THEME_WHITE: i32 = 915;
 pub const LIBRARY_ROW_HEIGHT: f32 = 66.0;
 pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
@@ -800,17 +802,27 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
 
             let lbl_col = (iw * 0.44).round();
             let dd_w = iw - lbl_col;
+            let theme_btn_w = ((dd_w - 8.0) / 2.0).max(56.0);
+            put(BTN_PREF_THEME_DARK, Pane::Center, pad + lbl_col, 198.0, theme_btn_w, 28.0);
+            put(
+                BTN_PREF_THEME_WHITE,
+                Pane::Center,
+                pad + lbl_col + dd_w - theme_btn_w,
+                198.0,
+                theme_btn_w,
+                28.0,
+            );
             for (idx, id) in [146, 114, 115, 116, 117].into_iter().enumerate() {
                 put(
                     id,
                     Pane::Center,
                     pad + lbl_col,
-                    204.0 + idx as f32 * 36.0,
+                    236.0 + idx as f32 * 36.0,
                     dd_w,
                     28.0,
                 );
             }
-            scene.center_height = 396.0;
+            scene.center_height = 428.0;
 
             let rpad = 18.0;
             let riw = (rw - 2.0) - 2.0 * rpad;

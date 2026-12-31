@@ -8,10 +8,11 @@ use crate::canvas::Canvas;
 use crate::layout::{
     Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_LIB_SHUFFLE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
-    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER,
-    DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR,
-    DESKTOP_TAB_TOP_BAR_BEHAVIOR, INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP,
-    PAGE_PREFERENCES, PAGE_WALLPAPER, PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
+    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
+    BTN_TOPBAR_PREVIEW_MODE, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS,
+    DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR, DESKTOP_TAB_TOP_BAR_BEHAVIOR,
+    INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP, PAGE_PREFERENCES, PAGE_WALLPAPER,
+    PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
 };
 use krack_core::speed::speed_fraction;
 use krack_core::widgets::WIDGET_ACCENT_PRESETS;
@@ -26,8 +27,6 @@ pub struct View {
     pub prefs_tab: i32,
     pub library_count: i32,
     pub library_total: i32,
-    pub running: bool,
-    pub playing: bool,
     pub busy: bool,
     pub fit: String,
     pub error: String,
@@ -123,6 +122,7 @@ pub struct View {
     pub exp_drive_shape: String,
     pub exp_icon_style: String,
     pub exp_compact_tabs: bool,
+    pub dark_theme: bool,
 }
 
 impl Default for View {
@@ -133,8 +133,6 @@ impl Default for View {
             prefs_tab: 0,
             library_count: 0,
             library_total: 0,
-            running: false,
-            playing: false,
             busy: false,
             fit: "fill".into(),
             error: String::new(),
@@ -219,6 +217,7 @@ impl Default for View {
             exp_drive_shape: "pill".into(),
             exp_icon_style: "pill".into(),
             exp_compact_tabs: false,
+            dark_theme: true,
         }
     }
 }
@@ -234,54 +233,124 @@ pub struct Component {
     pub focus: bool,
     pub primary: bool,
     pub toggle: bool,
+    pub dark: bool,
     pub value: i32,
     pub low: i32,
     pub high: i32,
     pub image: Option<Arc<Still>>,
 }
 
-// Minimalist dark palette (Existential Angst .. Pixel White).
-pub(crate) const PURE_BLACK: u32 = 0x0A0A0A;
-pub(crate) const VOID: u32 = 0x0A0A0A;
-pub(crate) const SIDEBAR_BG: u32 = 0x0A0A0A;
-pub(crate) const SURFACE: u32 = 0x1F1F20;
-pub(crate) const SURFACE_HI: u32 = 0x373839;
-pub(crate) const SURFACE_ACTIVE: u32 = 0x373839;
-pub(crate) const LINE: u32 = 0x373839;
-pub(crate) const FAINT: u32 = 0x5F6062;
-pub(crate) const MUTED: u32 = 0x5F6062;
-pub(crate) const TEXT2: u32 = 0x999999;
-pub(crate) const TEXT: u32 = 0xDBDBDB;
-pub(crate) const WHITE: u32 = 0xDBDBDB;
-pub(crate) const WHITE_HI: u32 = 0xDBDBDB;
-pub(crate) const WHITE_PRESS: u32 = 0x999999;
-pub(crate) const INK_DARK: u32 = 0x0A0A0A;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UiPalette {
+    pub dark: bool,
+    pub bg: u32,
+    pub panel: u32,
+    pub raised: u32,
+    pub text: u32,
+    pub text2: u32,
+    pub border: u32,
+    pub faint: u32,
+    pub inv_text: u32,
+    pub selected_fill: u32,
+    pub selected_border: u32,
+    pub selected_text: u32,
+}
+
+const fn invert_rgb(c: u32) -> u32 {
+    0x00FF_FFFF ^ (c & 0x00FF_FFFF)
+}
+
+pub(crate) const DARK_PALETTE: UiPalette = UiPalette {
+    dark: true,
+    bg: 0x0B0B0B,
+    panel: 0x161616,
+    raised: 0x242424,
+    text: 0xF2F2F2,
+    text2: 0x8A8A8A,
+    border: 0x2E2E2E,
+    faint: 0x565656,
+    inv_text: 0x0B0B0B,
+    selected_fill: 0x242424,
+    selected_border: 0xDCDCDC,
+    selected_text: 0xFFFFFF,
+};
+
+pub(crate) const WHITE_PALETTE: UiPalette = UiPalette {
+    dark: false,
+    bg: invert_rgb(DARK_PALETTE.bg),
+    panel: invert_rgb(DARK_PALETTE.panel),
+    raised: invert_rgb(DARK_PALETTE.raised),
+    text: invert_rgb(DARK_PALETTE.text),
+    text2: invert_rgb(DARK_PALETTE.text2),
+    border: invert_rgb(DARK_PALETTE.border),
+    faint: invert_rgb(DARK_PALETTE.faint),
+    inv_text: invert_rgb(DARK_PALETTE.inv_text),
+    selected_fill: invert_rgb(DARK_PALETTE.selected_fill),
+    selected_border: invert_rgb(DARK_PALETTE.selected_border),
+    selected_text: invert_rgb(DARK_PALETTE.selected_text),
+};
+
+#[inline]
+pub(crate) const fn ui_palette(dark: bool) -> UiPalette {
+    if dark {
+        DARK_PALETTE
+    } else {
+        WHITE_PALETTE
+    }
+}
+
+/// Shared selected-state token reused by nav buttons, tabs, segments, tiles, lists, and CTAs.
+pub(crate) fn draw_selected_state(
+    c: &mut Canvas,
+    r: Rect,
+    pal: &UiPalette,
+    radius: f32,
+    focused: bool,
+) {
+    c.fill(r, pal.selected_fill, radius);
+    c.border_rgba(
+        r,
+        pal.selected_border,
+        if focused { 1.0 } else { 0.88 },
+        1.1,
+        radius,
+    );
+}
+
+// Legacy monochrome aliases used inside simulated desktop preview stages.
+pub(crate) const PURE_BLACK: u32 = 0x0B0B0B;
+pub(crate) const SURFACE: u32 = 0x161616;
+pub(crate) const WHITE: u32 = 0xF2F2F2;
+pub(crate) const INK_DARK: u32 = 0x0B0B0B;
 
 #[cfg(test)]
 const PALETTE: &[(&str, u32)] = &[
-    ("PURE_BLACK", PURE_BLACK),
-    ("VOID", VOID),
-    ("SIDEBAR_BG", SIDEBAR_BG),
-    ("SURFACE", SURFACE),
-    ("SURFACE_HI", SURFACE_HI),
-    ("SURFACE_ACTIVE", SURFACE_ACTIVE),
-    ("LINE", LINE),
-    ("FAINT", FAINT),
-    ("MUTED", MUTED),
-    ("TEXT2", TEXT2),
-    ("TEXT", TEXT),
-    ("WHITE", WHITE),
-    ("WHITE_HI", WHITE_HI),
-    ("WHITE_PRESS", WHITE_PRESS),
-    ("INK_DARK", INK_DARK),
+    ("DARK_BG", DARK_PALETTE.bg),
+    ("DARK_PANEL", DARK_PALETTE.panel),
+    ("DARK_RAISED", DARK_PALETTE.raised),
+    ("DARK_TEXT", DARK_PALETTE.text),
+    ("DARK_TEXT2", DARK_PALETTE.text2),
+    ("DARK_BORDER", DARK_PALETTE.border),
+    ("DARK_SEL_FILL", DARK_PALETTE.selected_fill),
+    ("DARK_SEL_BORDER", DARK_PALETTE.selected_border),
+    ("DARK_SEL_TEXT", DARK_PALETTE.selected_text),
+    ("WHITE_BG", WHITE_PALETTE.bg),
+    ("WHITE_PANEL", WHITE_PALETTE.panel),
+    ("WHITE_RAISED", WHITE_PALETTE.raised),
+    ("WHITE_TEXT", WHITE_PALETTE.text),
+    ("WHITE_TEXT2", WHITE_PALETTE.text2),
+    ("WHITE_BORDER", WHITE_PALETTE.border),
+    ("WHITE_SEL_FILL", WHITE_PALETTE.selected_fill),
+    ("WHITE_SEL_BORDER", WHITE_PALETTE.selected_border),
+    ("WHITE_SEL_TEXT", WHITE_PALETTE.selected_text),
 ];
 
-fn whisper_divider(c: &mut Canvas, x1: f32, y: f32, x2: f32) {
-    c.line_rgba(x1, y, x2, y, WHITE, 0.06, 1.0);
+fn whisper_divider_pal(c: &mut Canvas, x1: f32, y: f32, x2: f32, pal: &UiPalette) {
+    c.line(x1, y, x2, y, pal.border, 1.0);
 }
 
-fn eyebrow(c: &mut Canvas, value: &str, r: Rect) {
-    c.label_rgba(value, r, 9.5, WHITE, 0.42, true, false);
+fn eyebrow_pal(c: &mut Canvas, value: &str, r: Rect, pal: &UiPalette) {
+    c.label(value, r, 9.5, pal.text2, true, false);
 }
 
 fn chevron(c: &mut Canvas, x: f32, y: f32, color: u32) {
@@ -404,16 +473,15 @@ fn nav_icon(c: &mut Canvas, kind: i32, cx: f32, cy: f32, size: f32, color: u32) 
     }
 }
 
-fn fit_glyph(c: &mut Canvas, r: Rect, label: &str, selected: bool, color: u32) {
+fn fit_glyph(c: &mut Canvas, r: Rect, label: &str, selected: bool, color: u32, pal: &UiPalette) {
     let w = 28.0_f32.min(r.w - 12.0);
     let h = w * 0.52;
     let x = r.x + (r.w - w) / 2.0;
     let y = r.y + 6.0;
-    let ink = if selected { WHITE } else { color };
-    c.border_rgba(
+    let ink = if selected { pal.selected_text } else { color };
+    c.border(
         Rect::new(x, y, w, h),
-        WHITE,
-        if selected { 0.85 } else { 0.26 },
+        if selected { pal.selected_border } else { pal.border },
         1.0,
         2.0,
     );
@@ -429,14 +497,19 @@ fn fit_glyph(c: &mut Canvas, r: Rect, label: &str, selected: bool, color: u32) {
     }
 }
 
-fn taskbar_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: u32) {
+fn taskbar_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: u32, pal: &UiPalette) {
     let fw = 46.0_f32.min(r.w - 16.0);
     let fh = 20.0;
     let fx = r.x + (r.w - fw) / 2.0;
     let fy = r.y + 6.0;
-    let ink = if selected { WHITE } else { color };
-    c.fill_rgba(Rect::new(fx, fy, fw, fh), PURE_BLACK, 0.42, 4.0);
-    c.border_rgba(Rect::new(fx, fy, fw, fh), WHITE, if selected { 0.35 } else { 0.12 }, 1.0, 4.0);
+    let ink = if selected { pal.selected_text } else { color };
+    c.fill(Rect::new(fx, fy, fw, fh), pal.bg, 4.0);
+    c.border(
+        Rect::new(fx, fy, fw, fh),
+        if selected { pal.selected_border } else { pal.border },
+        1.0,
+        4.0,
+    );
     match id {
         402 => {
             let iy = fy + fh - 5.5;
@@ -448,54 +521,59 @@ fn taskbar_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: 
             let pw = 34.0;
             let px = fx + (fw - pw) / 2.0;
             let py = fy + fh - 8.2;
-            c.fill(Rect::new(px, py, pw, 6.0), SURFACE_ACTIVE, 3.0);
+            c.fill(Rect::new(px, py, pw, 6.0), pal.raised, 3.0);
             c.border_rgba(Rect::new(px, py, pw, 6.0), ink, 0.85, 0.9, 3.0);
             for i in 0..3 {
                 c.fill(Rect::new(px + 4.0 + i as f32 * 5.0, py + 2.0, 3.0, 2.0), ink, 0.7);
             }
-            c.fill(Rect::new(px + 22.0, py + 2.2, 7.5, 1.6), TEXT2, 0.7);
+            c.fill(Rect::new(px + 22.0, py + 2.2, 7.5, 1.6), pal.text2, 0.7);
         }
         404 => {
             let iy = fy + fh - 7.5;
             for i in 0..3 {
                 let tx = fx + 8.0 + i as f32 * 6.8;
-                c.fill(Rect::new(tx, iy, 4.8, 4.8), SURFACE_ACTIVE, 1.2);
+                c.fill(Rect::new(tx, iy, 4.8, 4.8), pal.raised, 1.2);
                 c.border_rgba(Rect::new(tx, iy, 4.8, 4.8), ink, 0.85, 0.8, 1.2);
             }
             for (tx, tw) in [(fx + fw - 14.5, 4.8), (fx + fw - 8.4, 5.4)] {
-                c.fill(Rect::new(tx, iy, tw, 4.8), SURFACE_ACTIVE, 1.2);
+                c.fill(Rect::new(tx, iy, tw, 4.8), pal.raised, 1.2);
                 c.border_rgba(Rect::new(tx, iy, tw, 4.8), ink, 0.85, 0.8, 1.2);
             }
         }
         620 => {
-            c.fill(Rect::new(fx + 6.0, fy + fh - 7.5, 19.0, 5.5), SURFACE_ACTIVE, 2.7);
+            c.fill(Rect::new(fx + 6.0, fy + fh - 7.5, 19.0, 5.5), pal.raised, 2.7);
             c.border_rgba(Rect::new(fx + 6.0, fy + fh - 7.5, 19.0, 5.5), ink, 0.88, 0.9, 2.7);
-            c.fill(Rect::new(fx + fw - 16.0, fy + fh - 7.5, 11.5, 5.5), SURFACE_ACTIVE, 2.7);
+            c.fill(Rect::new(fx + fw - 16.0, fy + fh - 7.5, 11.5, 5.5), pal.raised, 2.7);
             c.border_rgba(Rect::new(fx + fw - 16.0, fy + fh - 7.5, 11.5, 5.5), ink, 0.88, 0.9, 2.7);
         }
         621 => {
-            c.fill(Rect::new(fx + 7.5, fy + fh - 6.5, 18.0, 6.0), SURFACE_HI, 2.4);
-            c.line(fx + 8.5, fy + fh - 6.5, fx + 24.5, fy + fh - 6.5, WHITE, 1.0);
-            c.fill(Rect::new(fx + fw - 14.0, fy + fh - 6.5, 12.0, 6.0), SURFACE_HI, 2.4);
-            c.line(fx + fw - 13.0, fy + fh - 6.5, fx + fw - 3.0, fy + fh - 6.5, WHITE, 1.0);
+            c.fill(Rect::new(fx + 7.5, fy + fh - 6.5, 18.0, 6.0), pal.raised, 2.4);
+            c.line(fx + 8.5, fy + fh - 6.5, fx + 24.5, fy + fh - 6.5, ink, 1.0);
+            c.fill(Rect::new(fx + fw - 14.0, fy + fh - 6.5, 12.0, 6.0), pal.raised, 2.4);
+            c.line(fx + fw - 13.0, fy + fh - 6.5, fx + fw - 3.0, fy + fh - 6.5, ink, 1.0);
         }
         _ => {
             let nw = 22.0;
             let nx = fx + (fw - nw) / 2.0;
-            c.fill(Rect::new(nx, fy + fh - 7.0, nw, 6.5), PURE_BLACK, 2.6);
+            c.fill(Rect::new(nx, fy + fh - 7.0, nw, 6.5), pal.bg, 2.6);
             c.border_rgba(Rect::new(nx, fy + fh - 7.0, nw, 6.5), ink, 0.88, 0.9, 2.6);
         }
     }
 }
 
-fn start_menu_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: u32) {
+fn start_menu_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, color: u32, pal: &UiPalette) {
     let fw = 48.0_f32.min(r.w - 16.0);
     let fh = 20.0;
     let fx = r.x + (r.w - fw) / 2.0;
     let fy = r.y + 6.0;
-    let ink = if selected { WHITE } else { color };
-    c.fill_rgba(Rect::new(fx, fy, fw, fh), PURE_BLACK, 0.42, 4.0);
-    c.border_rgba(Rect::new(fx, fy, fw, fh), WHITE, if selected { 0.35 } else { 0.12 }, 1.0, 4.0);
+    let ink = if selected { pal.selected_text } else { color };
+    c.fill(Rect::new(fx, fy, fw, fh), pal.bg, 4.0);
+    c.border(
+        Rect::new(fx, fy, fw, fh),
+        if selected { pal.selected_border } else { pal.border },
+        1.0,
+        4.0,
+    );
     let (pw, py, ph) = match id {
         465 => (26.0, fy + 2.2, fh - 4.4),
         628 => (24.0, fy + 4.8, fh - 5.2),
@@ -505,28 +583,28 @@ fn start_menu_style_glyph(c: &mut Canvas, r: Rect, id: i32, selected: bool, colo
     let px = fx + (fw - pw) / 2.0;
     match id {
         465 => {
-            c.fill(Rect::new(px, py, pw, ph), SURFACE, 3.6);
+            c.fill(Rect::new(px, py, pw, ph), pal.panel, 3.6);
             c.border_rgba(Rect::new(px, py, pw, ph), ink, 0.88, 0.9, 3.6);
         }
         466 => {
-            c.fill(Rect::new(px, py, pw, ph), TEXT2, 2.8);
+            c.fill(Rect::new(px, py, pw, ph), pal.text2, 2.8);
         }
         467 => {
             c.border_rgba(Rect::new(px, py, pw, ph), ink, 0.55, 0.9, 3.0);
         }
         628 => {
-            c.fill(Rect::new(px, py, pw, ph), SURFACE_ACTIVE, 2.2);
-            c.line(px + 2.0, py, px + pw - 2.0, py, WHITE, 1.3);
+            c.fill(Rect::new(px, py, pw, ph), pal.raised, 2.2);
+            c.line(px + 2.0, py, px + pw - 2.0, py, ink, 1.3);
         }
         629 => {
-            c.border(Rect::new(px, py, pw, ph), WHITE, 1.15, 1.2);
+            c.border(Rect::new(px, py, pw, ph), ink, 1.15, 1.2);
         }
         _ => {
-            c.fill(Rect::new(px, py, pw, ph), PURE_BLACK, 2.2);
+            c.fill(Rect::new(px, py, pw, ph), pal.bg, 2.2);
             c.border_rgba(Rect::new(px, py, pw, ph), ink, 0.85, 0.9, 2.2);
         }
     }
-    let dot_ink = if id == 466 { INK_DARK } else { ink };
+    let dot_ink = if id == 466 { pal.inv_text } else { ink };
     let sx = px + (pw - 13.6) / 2.0;
     let sy = py + (ph - 6.6) / 2.0;
     for row in 0..2 {
@@ -1464,7 +1542,7 @@ fn mini_power_icon(c: &mut Canvas, cx: f32, cy: f32, r: f32, rgb: u32, alpha: f3
     c.line_rgba(cx, cy - r - 1.2, cx, cy, rgb, alpha, 1.25);
 }
 
-fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool) {
+fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool, pal: &UiPalette) {
     let track_w = 36.0;
     let track_h = 20.0;
     let track = Rect::new(
@@ -1474,20 +1552,10 @@ fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool) {
         track_h,
     );
     if on && enabled {
-        let glow = Rect::new(track.x - 8.0, track.y - 6.0, track.w + 16.0, track.h + 12.0);
-        c.fill_radial_light(
-            glow,
-            track.x + track.w * 0.5,
-            track.y + track.h * 0.5,
-            track.w * 0.62,
-            track.h * 0.80,
-            (WHITE, 0.20),
-            (WHITE, 0.05),
-            (WHITE, 0.0),
-        );
-        c.fill(track, WHITE, track_h * 0.5);
+        draw_selected_state(c, track, pal, track_h * 0.5, false);
     } else {
-        c.fill_rgba(track, WHITE, if enabled { 0.11 } else { 0.04 }, track_h * 0.5);
+        c.fill(track, pal.panel, track_h * 0.5);
+        c.border(track, pal.border, 1.0, track_h * 0.5);
     }
     let kx = track.x
         + if on {
@@ -1498,13 +1566,13 @@ fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool) {
     c.dot(
         kx,
         track.y + track_h * 0.5,
-        6.8,
+        6.2,
         if !enabled {
-            FAINT
+            pal.faint
         } else if on {
-            INK_DARK
+            pal.selected_text
         } else {
-            TEXT2
+            pal.text2
         },
     );
 }
@@ -1532,69 +1600,48 @@ pub fn update_pill_w(version_short: &str) -> f32 {
 }
 
 pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
-    // 1. Deep Obsidian Void + gentle overhead ambient light
-    c.fill(Rect::new(0.0, 0.0, s.width, s.height), VOID, 0.0);
-    c.fill_radial_light(
-        Rect::new(0.0, 0.0, s.width, s.height),
-        s.width * 0.52,
-        -28.0,
-        s.width * 0.65,
-        s.height * 0.72,
-        (WHITE, 0.085),
-        (WHITE, 0.020),
-        (WHITE, 0.0),
-    );
-    // Subtle cursor-following atmospheric torchlight across the open void
-    if v.cursor_active {
-        c.fill_radial_light(
-            Rect::new(0.0, 0.0, s.width, s.height),
-            v.cursor_x,
-            v.cursor_y,
-            260.0,
-            220.0,
-            (WHITE, 0.036),
-            (WHITE, 0.010),
-            (WHITE, 0.0),
-        );
-    }
+    let pal = ui_palette(v.dark_theme);
+    // 1. Flat monochrome workspace background (#0B0B0B Dark / #F4F4F4 White)
+    c.fill(Rect::new(0.0, 0.0, s.width, s.height), pal.bg, 0.0);
 
-    // 2. Pitch-black Left Icon Rail with crisp 1px #1F1F20 divider
-    c.fill_rgba(s.rail, 0x000000, 1.0, 0.0);
-    c.line_rgba(s.rail.right(), 0.0, s.rail.right(), s.height, 0x1F1F20, 1.0, 1.0);
-    c.label_rgba(
+    // Top bar uses exact workspace background color with zero accent
+    c.fill(Rect::new(s.rail.right(), 0.0, s.width - s.rail.w, 56.0), pal.bg, 0.0);
+
+    // 2. Left Navigation Rail (#161616 / #E9E9E9) with 1px divider
+    c.fill(s.rail, pal.panel, 0.0);
+    c.line(s.rail.right(), 0.0, s.rail.right(), s.height, pal.border, 1.0);
+    c.label(
         &krack_core::build::short_version(),
         Rect::new(0.0, s.height - 28.0, s.rail.w, 18.0),
         9.5,
-        WHITE,
-        0.34,
+        pal.text2,
         false,
         true,
     );
 
-    // 4. Context-aware Library Drawer (ONLY on Studio so Desktop/Widgets/Prefs breathe)
+    // 4. Context-aware Library Drawer (ONLY on Studio)
     if s.has_library {
         let lib_x = s.rail.right();
         let lib_w = s.sidebar.w - lib_x;
-        c.fill_rgba(Rect::new(lib_x, 0.0, lib_w, s.height), SIDEBAR_BG, 0.52, 0.0);
-        c.line_rgba(s.sidebar.right(), 0.0, s.sidebar.right(), s.height, WHITE, 0.055, 1.0);
+        c.fill(Rect::new(lib_x, 0.0, lib_w, s.height), pal.panel, 0.0);
+        c.line(s.sidebar.right(), 0.0, s.sidebar.right(), s.height, pal.border, 1.0);
         c.label(
             "Library",
             Rect::new(lib_x + 16.0, s.library_title_y, lib_w - 68.0, 20.0),
             12.0,
-            TEXT,
+            pal.text,
             true,
             false,
         );
-        c.label_rgba(
+        c.label(
             &v.library_count.to_string(),
             Rect::new(s.sidebar.right() - 48.0, s.library_title_y, 34.0, 20.0),
             10.0,
-            WHITE,
-            0.40,
+            pal.text2,
             false,
             true,
         );
-        whisper_divider(c, lib_x + 14.0, s.search_y + 70.0, s.sidebar.right() - 14.0);
+        whisper_divider_pal(c, lib_x + 14.0, s.search_y + 70.0, s.sidebar.right() - 14.0, &pal);
 
         if v.library_count == 0 {
             let empty = Rect::new(lib_x + 14.0, s.list_y, lib_w - 28.0, s.list_h);
@@ -1604,13 +1651,13 @@ pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
                 ("Empty library", "Drop a file or click Add")
             };
             let mid = empty.y + empty.h * 0.5;
-            film_icon(c, empty.x + empty.w / 2.0, mid - 18.0, 26.0, FAINT);
-            c.label(head, Rect::new(empty.x + 8.0, mid + 4.0, empty.w - 16.0, 18.0), 11.5, TEXT2, false, true);
-            c.label(sub, Rect::new(empty.x + 8.0, mid + 22.0, empty.w - 16.0, 16.0), 9.5, MUTED, false, true);
+            film_icon(c, empty.x + empty.w / 2.0, mid - 18.0, 26.0, pal.faint);
+            c.label(head, Rect::new(empty.x + 8.0, mid + 4.0, empty.w - 16.0, 18.0), 11.5, pal.text, false, true);
+            c.label(sub, Rect::new(empty.x + 8.0, mid + 22.0, empty.w - 16.0, 16.0), 9.5, pal.text2, false, true);
         }
     }
 
-    // 5. Sleek Workspace Header
+    // 5. Monochrome Workspace Top Header
     let (title, subtitle) = match v.page {
         PAGE_WALLPAPER => ("Studio", "Library, preview & playback"),
         PAGE_DESKTOP => ("Desktop", "Taskbar, Start, Panels & Island"),
@@ -1625,8 +1672,8 @@ pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
         update_pill_w(&v.update_version) + 10.0
     } + if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 };
     let title_w = (header_right - s.center.x - reserve_right).max(110.0);
-    c.label(title, Rect::new(s.center.x, 8.0, title_w, 28.0), 21.0, WHITE, true, false);
-    c.label_rgba(
+    c.label(title, Rect::new(s.center.x, 8.0, title_w, 28.0), 21.0, pal.text, true, false);
+    c.label(
         subtitle,
         Rect::new(
             s.center.x,
@@ -1635,62 +1682,44 @@ pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
             16.0,
         ),
         10.5,
-        WHITE,
-        0.46,
+        pal.text2,
         false,
         false,
     );
 
+    // Status pill: muted grey fill/border/text with zero accent
     if pill_w > 0.0 {
         let pill = Rect::new(header_right - pill_w, 15.0, pill_w, 28.0);
-        c.fill_rgba(pill, WHITE, 0.042, 14.0);
-        c.dot(
-            pill.x + 12.0,
-            pill.y + pill.h * 0.5,
-            2.6,
-            if v.playing {
-                WHITE
-            } else if v.running {
-                TEXT2
-            } else {
-                FAINT
-            },
-        );
+        c.fill(pill, pal.panel, 14.0);
+        c.border(pill, pal.border, 1.0, 14.0);
+        c.dot(pill.x + 12.0, pill.y + pill.h * 0.5, 2.6, pal.text2);
         c.label(
             &v.telemetry,
             Rect::new(pill.x + 21.0, pill.y + 1.0, pill.w - 30.0, pill.h - 2.0),
             9.5,
-            if v.running { TEXT } else { MUTED },
+            pal.text2,
             false,
             false,
         );
     }
 
-    // 6. Frameless underline rule under Desktop Studio / Preferences tab strips
+    // 6. Tab strips container background (#161616 / #E9E9E9) + divider
     if v.page == PAGE_DESKTOP && s.desktop_tabs_bar.w > 10.0 {
-        whisper_divider(
-            c,
-            s.desktop_tabs_bar.x,
-            s.desktop_tabs_bar.bottom() - 1.0,
-            s.desktop_tabs_bar.right(),
-        );
+        c.fill(s.desktop_tabs_bar, pal.panel, 10.0);
+        c.border(s.desktop_tabs_bar, pal.border, 1.0, 10.0);
     } else if v.page == PAGE_PREFERENCES && s.prefs_tabs_bar.w > 10.0 {
-        whisper_divider(
-            c,
-            s.center.x,
-            s.prefs_tabs_bar.bottom() + 1.0,
-            s.right.right(),
-        );
+        c.fill(s.prefs_tabs_bar, pal.panel, 10.0);
+        c.border(s.prefs_tabs_bar, pal.border, 1.0, 10.0);
     }
 
-    // 7. Sleek open vertical divider between columns (replaces heavy card borders!)
-    if matches!(v.page, PAGE_DESKTOP | PAGE_WIDGETS | PAGE_PREFERENCES) {
-        let dx = s.right.x - 9.0;
-        let top_y = s.center.y + 4.0;
-        let bot_y = (s.height - 16.0).min(s.center.y + s.center_height.max(s.right_height));
-        if bot_y > top_y + 20.0 {
-            c.line_rgba(dx, top_y, dx, bot_y, WHITE, 0.055, 1.0);
-        }
+    // 7. Panel surfaces (#161616 / #E9E9E9) for inspector & preferences cards
+    let right_box = Rect::new(s.right.x, s.right.y, s.right.w, s.right.h);
+    c.fill(right_box, pal.panel, 14.0);
+    c.border(right_box, pal.border, 1.0, 14.0);
+    if v.page == PAGE_PREFERENCES {
+        let center_box = Rect::new(s.center.x, s.center.y, s.center.w, s.center.h);
+        c.fill(center_box, pal.panel, 14.0);
+        c.border(center_box, pal.border, 1.0, 14.0);
     }
 }
 
@@ -1712,44 +1741,43 @@ pub fn auto_opt_footer_pill(
     on: bool,
     cinema_override: bool,
 ) {
+    let pal = ui_palette(v.dark);
     let hover = v.enabled && (v.hover || v.pressed);
-    let dim = if v.enabled { 1.0 } else { 0.42 };
+    let dim = if v.enabled { 1.0 } else { 0.45 };
     if on && !cinema_override {
-        c.fill_rgba(r, WHITE, if v.pressed { 0.16 } else if hover { 0.13 } else { 0.082 }, 10.0);
-        c.border_rgba(r, WHITE, if hover { 0.44 } else { 0.22 }, 1.0, 10.0);
+        draw_selected_state(c, r, &pal, 10.0, v.focus);
     } else if hover {
-        c.fill_rgba(r, WHITE, 0.09, 10.0);
-        c.border_rgba(r, WHITE, 0.28, 1.0, 10.0);
+        c.fill(r, pal.raised, 10.0);
+        c.border(r, pal.border, 1.0, 10.0);
     } else {
-        c.fill_rgba(r, WHITE, 0.036, 10.0);
-        c.border_rgba(r, WHITE, 0.12, 1.0, 10.0);
+        c.fill(r, pal.panel, 10.0);
+        c.border(r, pal.border, 1.0, 10.0);
     }
-    if v.focus {
-        c.border_rgba(r, WHITE, 0.85, 1.4, 10.0);
+    if v.focus && !(on && !cinema_override) {
+        c.border(r, pal.selected_border, 1.2, 10.0);
     }
 
     let box_sz = 18.0;
     let cb = Rect::new(r.x + 10.0, r.y + (r.h - box_sz) * 0.5, box_sz, box_sz);
     if on && !cinema_override {
-        c.fill_rgba(cb, WHITE, 0.96 * dim, 5.0);
-        draw_checkmark(c, cb, INK_DARK, 0.98 * dim, 2.0);
+        c.fill(cb, pal.selected_text, 5.0);
+        draw_checkmark(c, cb, pal.inv_text, 1.0 * dim, 2.0);
     } else if on && cinema_override {
-        c.fill_rgba(cb, WHITE, 0.24 * dim, 5.0);
-        c.border_rgba(cb, WHITE, 0.45 * dim, 1.0, 5.0);
-        c.dot_rgba(cb.x + cb.w * 0.5, cb.y + cb.h * 0.5, 2.8, WHITE, 0.82 * dim);
+        c.fill(cb, pal.raised, 5.0);
+        c.border(cb, pal.text2, 1.0, 5.0);
+        c.dot(cb.x + cb.w * 0.5, cb.y + cb.h * 0.5, 2.8, pal.text2);
     } else {
-        c.fill_rgba(cb, PURE_BLACK, 0.34, 5.0);
-        c.border_rgba(cb, WHITE, 0.34 * dim, 1.1, 5.0);
+        c.fill(cb, pal.bg, 5.0);
+        c.border(cb, pal.text2, 1.0, 5.0);
     }
 
     let tx = cb.right() + 9.0;
     let tw = (r.right() - tx - 8.0).max(60.0);
-    c.label_rgba(
+    c.label(
         "Auto-Optimize",
         Rect::new(tx, r.y + 4.0, tw, 15.0),
         10.6,
-        WHITE,
-        (if on { 0.95 } else { 0.72 }) * dim,
+        if on { pal.selected_text } else { pal.text },
         true,
         false,
     );
@@ -1760,40 +1788,28 @@ pub fn auto_opt_footer_pill(
     } else {
         "Original file"
     };
-    c.label_rgba(
+    c.label(
         sub,
         Rect::new(tx, r.y + 18.5, tw, 13.0),
         8.6,
-        WHITE,
-        (if on && !cinema_override { 0.58 } else { 0.44 }) * dim,
+        pal.text2,
         false,
         false,
     );
 }
 
-pub fn update_pill(c: &mut Canvas, r: Rect, v: &Component, glow: f32) {
+pub fn update_pill(c: &mut Canvas, r: Rect, v: &Component, _glow: f32) {
+    let pal = ui_palette(v.dark);
     let hover = v.hover || v.pressed;
-    let g = glow.clamp(0.0, 1.0);
-    let halo = Rect::new(r.x - 18.0, r.y - 10.0, r.w + 36.0, r.h + 20.0);
-    c.fill_radial_light(
-        halo,
-        r.x + r.w * 0.5,
-        r.y + r.h * 0.5,
-        r.w * 0.62,
-        r.h * 0.90,
-        (WHITE, if hover { 0.34 } else { 0.14 + g * 0.18 }),
-        (WHITE, if hover { 0.14 } else { 0.05 + g * 0.09 }),
-        (WHITE, 0.0),
-    );
-    c.fill_vertical(r, 14.0, (0x202020, 0.95), (0x101010, 0.98));
-    c.border_rgba(r, WHITE, if hover { 0.92 } else { 0.42 + g * 0.42 }, 1.2, 14.0);
-    c.dot(r.x + 13.0, r.y + r.h * 0.5, 2.7, WHITE);
+    c.fill(r, if hover { pal.raised } else { pal.panel }, 14.0);
+    c.border(r, if hover { pal.selected_border } else { pal.border }, 1.1, 14.0);
+    c.dot(r.x + 13.0, r.y + r.h * 0.5, 2.7, pal.text2);
     let text = if v.label.is_empty() {
         "Update ↗".to_string()
     } else {
         format!("Update {} ↗", v.label)
     };
-    c.label(&text, Rect::new(r.x + 21.0, r.y, r.w - 27.0, r.h), 10.5, WHITE, true, true);
+    c.label(&text, Rect::new(r.x + 21.0, r.y, r.w - 27.0, r.h), 10.5, pal.text, true, true);
 }
 
 fn draw_stage_backdrop(c: &mut Canvas, stage: Rect, still: Option<&Arc<Still>>, dim: f32) {
@@ -1994,7 +2010,7 @@ fn desktop_live_preview(c: &mut Canvas, stage: Rect, v: &View) {
                 if v.top_bar_show_notifs { chips.push("Notifs"); }
                 if v.top_bar_show_quick { chips.push("Quick"); }
                 let row_y = hub.bottom() - 36.0;
-                whisper_divider(c, hub.x + 14.0, row_y - 8.0, hub.right() - 14.0);
+                c.line_rgba(hub.x + 14.0, row_y - 8.0, hub.right() - 14.0, row_y - 8.0, WHITE, 0.08, 1.0);
                 let count = chips.len().max(1) as f32;
                 let cw = (hub.w - 28.0 - (count - 1.0) * 6.0) / count;
                 for (i, label) in chips.iter().enumerate() {
@@ -2186,44 +2202,42 @@ fn draw_explorer_preview(c: &mut Canvas, stage: Rect, v: &View) {
 }
 
 pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
+    let pal = ui_palette(v.dark_theme);
     let w = if right { s.right.w } else { s.center.w };
     let card_w = w - 2.0;
     let panel_h = (if right { s.right.h } else { s.center.h }) - 4.0;
 
     if right && v.page == PAGE_WALLPAPER {
-        // Frameless right inspector flowing directly over the obsidian aurora canvas
         let pad = 16.0;
         let iw = card_w - 2.0 * pad;
-        whisper_divider(c, pad, 48.0, pad + iw);
+        whisper_divider_pal(c, pad, 48.0, pad + iw, &pal);
 
         if v.inspector_tab == INSPECTOR_TAB_ADJUST {
-            c.label("Audio Studio", Rect::new(pad, 58.0, iw, 20.0), 12.5, TEXT, true, false);
-            eyebrow(c, "PLAYBACK AUDIO", Rect::new(pad, 82.0, iw, 12.0));
-            eyebrow(c, "VOLUME", Rect::new(pad, 148.0, iw - 60.0, 12.0));
-            c.label_rgba("0%", Rect::new(pad + 2.0, 196.0, 32.0, 13.0), 9.5, WHITE, 0.42, false, false);
-            c.label_rgba("50%", Rect::new(pad + iw / 2.0 - 16.0, 196.0, 32.0, 13.0), 9.5, WHITE, 0.42, false, true);
-            c.label_rgba("100%", Rect::new(pad + iw - 36.0, 196.0, 36.0, 13.0), 9.5, WHITE, 0.42, false, true);
-            whisper_divider(c, pad, 220.0, pad + iw);
-            eyebrow(c, "AUTOMATIC MUTE", Rect::new(pad, 232.0, iw, 12.0));
+            c.label("Audio Studio", Rect::new(pad, 58.0, iw, 20.0), 12.5, pal.text, true, false);
+            eyebrow_pal(c, "PLAYBACK AUDIO", Rect::new(pad, 82.0, iw, 12.0), &pal);
+            eyebrow_pal(c, "VOLUME", Rect::new(pad, 148.0, iw - 60.0, 12.0), &pal);
+            c.label("0%", Rect::new(pad + 2.0, 196.0, 32.0, 13.0), 9.5, pal.text2, false, false);
+            c.label("50%", Rect::new(pad + iw / 2.0 - 16.0, 196.0, 32.0, 13.0), 9.5, pal.text2, false, true);
+            c.label("100%", Rect::new(pad + iw - 36.0, 196.0, 36.0, 13.0), 9.5, pal.text2, false, true);
+            whisper_divider_pal(c, pad, 220.0, pad + iw, &pal);
+            eyebrow_pal(c, "AUTOMATIC MUTE", Rect::new(pad, 232.0, iw, 12.0), &pal);
         } else {
-            c.label("Display", Rect::new(pad, 56.0, iw, 18.0), 12.5, TEXT, true, false);
-            eyebrow(c, "TARGET", Rect::new(pad, 76.0, iw, 12.0));
-            eyebrow(c, "MONITOR MODE", Rect::new(pad, 126.0, iw, 12.0));
-            eyebrow(c, "FRAMING", Rect::new(pad, 176.0, iw, 12.0));
-            whisper_divider(c, pad, 240.0, pad + iw);
-            c.label("Motion", Rect::new(pad, 248.0, iw, 18.0), 12.5, TEXT, true, false);
-            eyebrow(c, "SPEED", Rect::new(pad, 274.0, iw - 116.0, 12.0));
-            c.label_rgba("0.1×", Rect::new(pad + 4.0, 324.0, 40.0, 13.0), 9.5, WHITE, 0.42, false, false);
-            c.label_rgba("1×", Rect::new(pad + iw / 2.0 - 16.0, 324.0, 32.0, 13.0), 9.5, WHITE, 0.42, false, true);
-            c.label_rgba("4×", Rect::new(pad + iw - 34.0, 324.0, 28.0, 13.0), 9.5, WHITE, 0.42, false, true);
-            eyebrow(c, "FRAME RATE CAP", Rect::new(pad, 348.0, iw, 12.0));
-            eyebrow(c, "CROSSFADE", Rect::new(pad, 408.0, iw, 12.0));
+            c.label("Display", Rect::new(pad, 56.0, iw, 18.0), 12.5, pal.text, true, false);
+            eyebrow_pal(c, "TARGET", Rect::new(pad, 76.0, iw, 12.0), &pal);
+            eyebrow_pal(c, "MONITOR MODE", Rect::new(pad, 126.0, iw, 12.0), &pal);
+            eyebrow_pal(c, "FRAMING", Rect::new(pad, 176.0, iw, 12.0), &pal);
+            whisper_divider_pal(c, pad, 240.0, pad + iw, &pal);
+            c.label("Motion", Rect::new(pad, 248.0, iw, 18.0), 12.5, pal.text, true, false);
+            eyebrow_pal(c, "SPEED", Rect::new(pad, 274.0, iw - 116.0, 12.0), &pal);
+            c.label("0.1×", Rect::new(pad + 4.0, 324.0, 40.0, 13.0), 9.5, pal.text2, false, false);
+            c.label("1×", Rect::new(pad + iw / 2.0 - 16.0, 324.0, 32.0, 13.0), 9.5, pal.text2, false, true);
+            c.label("4×", Rect::new(pad + iw - 34.0, 324.0, 28.0, 13.0), 9.5, pal.text2, false, true);
+            eyebrow_pal(c, "FRAME RATE CAP", Rect::new(pad, 348.0, iw, 12.0), &pal);
+            eyebrow_pal(c, "CROSSFADE", Rect::new(pad, 408.0, iw, 12.0), &pal);
         }
     } else if !right && v.page == PAGE_WALLPAPER {
-        // Pure cinema hero stage — zero outer card frame!
         let image = s.preview;
-        c.fill_rgba(Rect::new(image.x, image.y + 6.0, image.w, image.h), PURE_BLACK, 0.55, 16.0);
-        c.fill_rgba(image, PURE_BLACK, 0.72, 16.0);
+        c.fill(image, pal.panel, 16.0);
         c.clip(image);
         if let Some(preview) = &v.preview {
             c.image_fit(preview, image, &v.fit);
@@ -2232,27 +2246,16 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
             || v.filename.to_ascii_lowercase().ends_with(".html")
             || v.filename.to_ascii_lowercase().ends_with(".htm")
         {
-            c.fill_radial_light(
-                image,
-                image.x + image.w * 0.5,
-                image.y + image.h * 0.44,
-                image.w * 0.45,
-                image.h * 0.42,
-                (WHITE, 0.12),
-                (WHITE, 0.03),
-                (WHITE, 0.0),
-            );
             let emblem_x = image.x + image.w * 0.5;
             let emblem_y = image.y + image.h * 0.40;
-            c.circle_rgba(emblem_x, emblem_y, 28.0, WHITE, 0.28, 1.2);
-            c.label("▶", Rect::new(emblem_x - 20.0, emblem_y - 20.0, 42.0, 40.0), 18.0, WHITE, true, true);
-            c.label(&v.filename, Rect::new(image.x + 28.0, image.y + image.h * 0.56, image.w - 56.0, 24.0), 15.0, WHITE, true, true);
-            c.label_rgba(
+            c.circle_rgba(emblem_x, emblem_y, 28.0, pal.text, 0.35, 1.2);
+            c.label("▶", Rect::new(emblem_x - 20.0, emblem_y - 20.0, 42.0, 40.0), 18.0, pal.text, true, true);
+            c.label(&v.filename, Rect::new(image.x + 28.0, image.y + image.h * 0.56, image.w - 56.0, 24.0), 15.0, pal.text, true, true);
+            c.label(
                 "LIVE WEB WALLPAPER  ·  EDGE WEBVIEW2",
                 Rect::new(image.x + 20.0, image.y + image.h * 0.56 + 24.0, image.w - 40.0, 18.0),
                 9.5,
-                WHITE,
-                0.52,
+                pal.text2,
                 true,
                 true,
             );
@@ -2261,14 +2264,14 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                 || v.filename == "No wallpaper selected"
                 || v.filename.is_empty())
                 && v.error.is_empty();
-            film_icon(c, image.x + image.w / 2.0, image.y + image.h * 0.48, 42.0, FAINT);
+            film_icon(c, image.x + image.w / 2.0, image.y + image.h * 0.48, 42.0, pal.faint);
             if !no_selection {
                 let loading = v.busy && v.error.is_empty();
                 c.label(
                     if loading { "Loading preview…" } else { "Wallpaper unavailable" },
                     Rect::new(image.x + 20.0, image.y + image.h * 0.58, image.w - 40.0, 24.0),
                     15.0,
-                    TEXT,
+                    pal.text,
                     false,
                     true,
                 );
@@ -2279,25 +2282,22 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                 } else {
                     &v.error
                 };
-                c.label_rgba(
+                c.label(
                     detail,
                     Rect::new(image.x + 20.0, image.y + image.h * 0.58 + 24.0, image.w - 40.0, 24.0),
                     10.5,
-                    WHITE,
-                    0.48,
+                    pal.text2,
                     false,
                     true,
                 );
             }
         }
         c.unclip();
-        c.border_rgba(image, WHITE, 0.10, 1.0, 16.0);
-        c.catchlight_bar(image, 0.16, 0.34);
+        c.border(image, pal.border, 1.0, 16.0);
 
-        // Clean single-row metadata readout directly below Studio preview
         let ix = s.information.x + 4.0;
         let iw = s.information.w - 8.0;
-        c.label(&v.filename, Rect::new(ix, s.information.y + 4.0, iw, 19.0), 13.5, WHITE, true, false);
+        c.label(&v.filename, Rect::new(ix, s.information.y + 4.0, iw, 19.0), 13.5, pal.text, true, false);
         let spec_line = if v.has_meta {
             format!(
                 "{}   ·   {}   ·   {}   ·   {}   ·   {}",
@@ -2308,56 +2308,55 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
         } else {
             "—".into()
         };
-        c.label_rgba(&spec_line, Rect::new(ix, s.information.y + 24.0, iw, 17.0), 10.2, WHITE, 0.54, false, false);
-        whisper_divider(c, s.information.x, s.information.bottom() + 26.0, s.information.right());
+        c.label(&spec_line, Rect::new(ix, s.information.y + 24.0, iw, 17.0), 10.2, pal.text2, false, false);
+        whisper_divider_pal(c, s.information.x, s.information.bottom() + 26.0, s.information.right(), &pal);
     } else if right && v.page == PAGE_DESKTOP {
-        // Completely frameless right customization flow directly on the obsidian canvas!
         let pad = 22.0;
         let riw = card_w - 2.0 * pad;
 
         match v.inspector_tab {
             DESKTOP_TAB_TOP_BAR => {
-                eyebrow(c, "MODE", Rect::new(pad, 33.0, riw, 11.0));
-                eyebrow(c, "SURFACE", Rect::new(pad, 95.0, riw, 11.0));
-                eyebrow(c, "SCALE", Rect::new(pad, 133.0, riw, 11.0));
-                eyebrow(c, "AMBIENT GLOW", Rect::new(pad, 171.0, riw, 11.0));
-                whisper_divider(c, pad, 243.0, pad + riw);
-                eyebrow(c, "MODULES & DISPLAY", Rect::new(pad, 247.0, riw, 11.0));
+                eyebrow_pal(c, "MODE", Rect::new(pad, 33.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "SURFACE", Rect::new(pad, 95.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "SCALE", Rect::new(pad, 133.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "AMBIENT GLOW", Rect::new(pad, 171.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 243.0, pad + riw, &pal);
+                eyebrow_pal(c, "MODULES & DISPLAY", Rect::new(pad, 247.0, riw, 11.0), &pal);
             }
             DESKTOP_TAB_TOP_BAR_BEHAVIOR => {
-                eyebrow(c, "OPEN TRIGGER", Rect::new(pad, 35.0, riw, 11.0));
-                eyebrow(c, "GLOBAL HOTKEY", Rect::new(pad, 118.0, riw, 11.0));
-                whisper_divider(c, pad, 166.0, pad + riw);
-                eyebrow(c, "DEFAULT POSITION", Rect::new(pad, 172.0, riw, 11.0));
-                whisper_divider(c, pad, 264.0, pad + riw);
-                eyebrow(c, "HIDE ON APPS (COMMA-SEPARATED)", Rect::new(pad, 270.0, riw, 11.0));
-                eyebrow(c, "MOVE ON APPS (COMMA-SEPARATED)", Rect::new(pad, 318.0, riw, 11.0));
-                eyebrow(c, "MOVE TARGET POSITION", Rect::new(pad, 365.0, riw, 11.0));
+                eyebrow_pal(c, "OPEN TRIGGER", Rect::new(pad, 35.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "GLOBAL HOTKEY", Rect::new(pad, 118.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 166.0, pad + riw, &pal);
+                eyebrow_pal(c, "DEFAULT POSITION", Rect::new(pad, 172.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 264.0, pad + riw, &pal);
+                eyebrow_pal(c, "HIDE ON APPS (COMMA-SEPARATED)", Rect::new(pad, 270.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "MOVE ON APPS (COMMA-SEPARATED)", Rect::new(pad, 318.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "MOVE TARGET POSITION", Rect::new(pad, 365.0, riw, 11.0), &pal);
             }
             DESKTOP_TAB_START_MENU => {
-                eyebrow(c, "START MENU FINISH (WINDOWS 11)", Rect::new(pad, 14.0, riw, 12.0));
-                whisper_divider(c, pad, 203.0, pad + riw);
-                eyebrow(c, "SIZE & MINIMAL LAYOUT", Rect::new(pad, 207.0, riw, 11.0));
-                whisper_divider(c, pad, 334.0, pad + riw);
+                eyebrow_pal(c, "START MENU FINISH (WINDOWS 11)", Rect::new(pad, 14.0, riw, 12.0), &pal);
+                whisper_divider_pal(c, pad, 203.0, pad + riw, &pal);
+                eyebrow_pal(c, "SIZE & MINIMAL LAYOUT", Rect::new(pad, 207.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 334.0, pad + riw, &pal);
             }
             DESKTOP_TAB_SHELL_PANELS => {
-                eyebrow(c, "LIQUID GLASS · BLUR & TINT", Rect::new(pad, 10.0, riw, 11.0));
-                eyebrow(c, "QUICK SETTINGS TILE SHAPE", Rect::new(pad, 124.0, riw, 11.0));
-                whisper_divider(c, pad, 170.0, pad + riw);
-                eyebrow(c, "SURFACES & VISIBILITY", Rect::new(pad, 174.0, riw, 11.0));
+                eyebrow_pal(c, "LIQUID GLASS · BLUR & TINT", Rect::new(pad, 10.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "QUICK SETTINGS TILE SHAPE", Rect::new(pad, 124.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 170.0, pad + riw, &pal);
+                eyebrow_pal(c, "SURFACES & VISIBILITY", Rect::new(pad, 174.0, riw, 11.0), &pal);
             }
             DESKTOP_TAB_EXPLORER => {
-                eyebrow(c, "CRYSTAL BACKDROP & BLUR", Rect::new(pad, 10.0, riw, 11.0));
-                eyebrow(c, "DRIVE STORAGE BAR SHAPE", Rect::new(pad, 118.0, riw, 11.0));
-                eyebrow(c, "ICON & CARD FRAMING", Rect::new(pad, 168.0, riw, 11.0));
-                whisper_divider(c, pad, 224.0, pad + riw);
-                eyebrow(c, "EXPLORER CHROME", Rect::new(pad, 230.0, riw, 11.0));
+                eyebrow_pal(c, "CRYSTAL BACKDROP & BLUR", Rect::new(pad, 10.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "DRIVE STORAGE BAR SHAPE", Rect::new(pad, 118.0, riw, 11.0), &pal);
+                eyebrow_pal(c, "ICON & CARD FRAMING", Rect::new(pad, 168.0, riw, 11.0), &pal);
+                whisper_divider_pal(c, pad, 224.0, pad + riw, &pal);
+                eyebrow_pal(c, "EXPLORER CHROME", Rect::new(pad, 230.0, riw, 11.0), &pal);
             }
             _ => {
-                eyebrow(c, "TASKBAR GLASS STYLE", Rect::new(pad, 14.0, riw, 12.0));
-                whisper_divider(c, pad, 212.0, pad + riw);
-                eyebrow(c, "BEHAVIOR", Rect::new(pad, 214.0, riw, 12.0));
-                whisper_divider(c, pad, 328.0, pad + riw);
+                eyebrow_pal(c, "TASKBAR GLASS STYLE", Rect::new(pad, 14.0, riw, 12.0), &pal);
+                whisper_divider_pal(c, pad, 212.0, pad + riw, &pal);
+                eyebrow_pal(c, "BEHAVIOR", Rect::new(pad, 214.0, riw, 12.0), &pal);
+                whisper_divider_pal(c, pad, 328.0, pad + riw, &pal);
             }
         }
     } else if !right && v.page == PAGE_DESKTOP {
@@ -2382,12 +2381,11 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
             };
             let gy = s.desktop_preview.bottom() + 76.0;
             if gy + 28.0 <= panel_h {
-                whisper_divider(c, 16.0, gy - 6.0, card_w - 16.0);
-                c.label_rgba(guide, Rect::new(16.0, gy + 2.0, card_w - 32.0, 40.0), 10.5, WHITE, 0.48, false, false);
+                whisper_divider_pal(c, 16.0, gy - 6.0, card_w - 16.0, &pal);
+                c.label(guide, Rect::new(16.0, gy + 2.0, card_w - 32.0, 40.0), 10.5, pal.text2, false, false);
             }
         }
     } else if !right && v.page == PAGE_WIDGETS {
-        // Giant Live Desktop Preview compositing the selected widget ON TOP of the active wallpaper!
         let stage = s.widget_preview_stage;
         draw_stage_backdrop(c, stage, v.preview.as_ref(), 0.22);
         let bar_h = 26.0;
@@ -2409,7 +2407,6 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
         }
         mini_taskbar_strip(c, Rect::new(stage.x + 12.0, bar_y, stage.w - 24.0, bar_h), 0.68, 9.0);
 
-        // Subtle floating top-left spec badge
         let badge_txt = if v.widget_preview_name.is_empty() {
             "LIVE DESKTOP STAGE".to_string()
         } else {
@@ -2426,55 +2423,57 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
         c.fill_rgba(badge, PURE_BLACK, 0.56, 10.0);
         c.label_rgba(&badge_txt, Rect::new(badge.x + 8.0, badge.y, badge.w - 16.0, badge.h), 8.2, WHITE, 0.84, true, false);
         c.unclip();
-        c.border_rgba(stage, WHITE, 0.12, 1.0, 16.0);
-        c.catchlight_bar(stage, 0.14, 0.34);
+        c.border(stage, pal.border, 1.0, 16.0);
     } else if right && v.page == PAGE_WIDGETS {
         let rpad = 16.0;
         let riw = card_w - 2.0 * rpad;
         let rthird = (riw - 12.0) / 3.0;
-        eyebrow(c, "ACTIVE ON DESKTOP", Rect::new(rpad, 2.0, riw, 12.0));
-        whisper_divider(c, rpad, 148.0, rpad + riw);
-        eyebrow(c, "SURFACE", Rect::new(rpad, 210.0, riw, 12.0));
-        eyebrow(c, "ACCENT", Rect::new(rpad, 254.0, riw, 12.0));
-        eyebrow(c, "TEXT INK", Rect::new(rpad, 300.0, rthird, 12.0));
-        eyebrow(c, "SNAP", Rect::new(rpad + rthird + 6.0, 300.0, rthird, 12.0));
-        eyebrow(c, "VISIBILITY", Rect::new(rpad + (rthird + 6.0) * 2.0, 300.0, rthird, 12.0));
+        eyebrow_pal(c, "ACTIVE ON DESKTOP", Rect::new(rpad, 2.0, riw, 12.0), &pal);
+        whisper_divider_pal(c, rpad, 148.0, rpad + riw, &pal);
+        eyebrow_pal(c, "SURFACE", Rect::new(rpad, 210.0, riw, 12.0), &pal);
+        eyebrow_pal(c, "ACCENT", Rect::new(rpad, 254.0, riw, 12.0), &pal);
+        eyebrow_pal(c, "TEXT INK", Rect::new(rpad, 300.0, rthird, 12.0), &pal);
+        eyebrow_pal(c, "SNAP", Rect::new(rpad + rthird + 6.0, 300.0, rthird, 12.0), &pal);
+        eyebrow_pal(c, "VISIBILITY", Rect::new(rpad + (rthird + 6.0) * 2.0, 300.0, rthird, 12.0), &pal);
     } else if v.page == PAGE_PREFERENCES {
-        let pad = if right { 18.0 } else { 8.0 };
+        let pad = if right { 18.0 } else { 14.0 };
         let iw = card_w - 2.0 * pad;
         match v.prefs_tab {
             PREFS_TAB_AUTOMATION => {
                 if !right {
-                    c.label("Per-App Pause Rules", Rect::new(pad, 2.0, iw, 20.0), 13.5, WHITE, true, false);
-                    c.label_rgba("Pause live playback whenever any listed app is focused.", Rect::new(pad, 22.0, iw, 16.0), 10.5, WHITE, 0.46, false, false);
+                    c.label("Per-App Pause Rules", Rect::new(pad, 6.0, iw, 20.0), 13.5, pal.text, true, false);
+                    c.label("Pause live playback whenever any listed app is focused.", Rect::new(pad, 24.0, iw, 16.0), 10.5, pal.text2, false, false);
                     if !v.automation_summary.is_empty() {
-                        whisper_divider(c, pad, 128.0, pad + iw);
-                        c.label_rgba(&v.automation_summary, Rect::new(pad, 138.0, iw, 82.0), 10.5, WHITE, 0.56, false, false);
+                        whisper_divider_pal(c, pad, 128.0, pad + iw, &pal);
+                        c.label(&v.automation_summary, Rect::new(pad, 138.0, iw, 82.0), 10.5, pal.text2, false, false);
                     }
                 } else {
-                    c.label("Day & Night Auto-Switch", Rect::new(pad, 2.0, iw, 20.0), 13.5, WHITE, true, false);
-                    eyebrow(c, "SCHEDULE MODE", Rect::new(pad, 28.0, iw, 12.0));
+                    c.label("Day & Night Auto-Switch", Rect::new(pad, 6.0, iw, 20.0), 13.5, pal.text, true, false);
+                    eyebrow_pal(c, "SCHEDULE MODE", Rect::new(pad, 28.0, iw, 12.0), &pal);
                     let hr_w = (iw - 12.0) / 2.0;
-                    eyebrow(c, "DAY START", Rect::new(pad, 78.0, hr_w, 12.0));
-                    eyebrow(c, "NIGHT START", Rect::new(pad + hr_w + 12.0, 78.0, hr_w, 12.0));
-                    eyebrow(c, "DAY / LIGHT SCENE", Rect::new(pad, 132.0, iw, 12.0));
-                    eyebrow(c, "NIGHT / DARK SCENE", Rect::new(pad, 176.0, iw, 12.0));
+                    eyebrow_pal(c, "DAY START", Rect::new(pad, 78.0, hr_w, 12.0), &pal);
+                    eyebrow_pal(c, "NIGHT START", Rect::new(pad + hr_w + 12.0, 78.0, hr_w, 12.0), &pal);
+                    eyebrow_pal(c, "DAY / LIGHT SCENE", Rect::new(pad, 132.0, iw, 12.0), &pal);
+                    eyebrow_pal(c, "NIGHT / DARK SCENE", Rect::new(pad, 176.0, iw, 12.0), &pal);
                 }
             }
             _ => {
                 if !right {
-                    c.label("Smart Performance", Rect::new(pad, 2.0, iw, 20.0), 13.5, WHITE, true, false);
-                    eyebrow(c, "ONE-CLICK PROFILES", Rect::new(pad, 21.0, iw, 12.0));
-                    whisper_divider(c, pad, 188.0, pad + iw);
+                    let pad = 8.0;
+                    let iw = card_w - 2.0 * pad;
+                    c.label("Smart Performance", Rect::new(pad, 6.0, iw, 20.0), 13.5, pal.text, true, false);
+                    eyebrow_pal(c, "ONE-CLICK PROFILES", Rect::new(pad, 23.0, iw, 12.0), &pal);
+                    whisper_divider_pal(c, pad, 184.0, pad + iw, &pal);
                     let lbl_col = (iw * 0.44).round();
+                    c.label("Theme", Rect::new(pad, 198.0, lbl_col - 10.0, 28.0), 11.5, pal.text2, false, false);
                     let rules = ["Active Preset", "Fullscreen App", "Focused App", "Covered Desktop", "Battery Saver"];
                     for (idx, name) in rules.iter().enumerate() {
-                        let y = 204.0 + idx as f32 * 36.0;
-                        c.label(name, Rect::new(pad, y, lbl_col - 10.0, 28.0), 11.5, TEXT2, false, false);
+                        let y = 236.0 + idx as f32 * 36.0;
+                        c.label(name, Rect::new(pad, y, lbl_col - 10.0, 28.0), 11.5, pal.text2, false, false);
                     }
                 } else {
-                    c.label("Offline GPU Optimizer", Rect::new(pad, 2.0, iw, 20.0), 13.5, WHITE, true, false);
-                    c.label_rgba("Creates a featherweight local copy; original stays untouched.", Rect::new(pad, 22.0, iw, 16.0), 10.5, WHITE, 0.46, false, false);
+                    c.label("Offline GPU Optimizer", Rect::new(pad, 6.0, iw, 20.0), 13.5, pal.text, true, false);
+                    c.label("Creates a featherweight local copy; original stays untouched.", Rect::new(pad, 24.0, iw, 16.0), 10.5, pal.text2, false, false);
                 }
             }
         }
@@ -2482,6 +2481,7 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
 }
 
 pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
+    let pal = ui_palette(v.dark);
     let nav = matches!(v.id, 180 | 182 | 183 | 184);
     let top_underline_tab = (460..=461).contains(&v.id)
         || v.id == BTN_DESKTOP_TAB_PANELS
@@ -2498,6 +2498,8 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (628..=630).contains(&v.id);
     let segmented_pill = (196..=198).contains(&v.id)
         || v.id == BTN_LIB_SHUFFLE
+        || v.id == BTN_PREF_THEME_DARK
+        || v.id == BTN_PREF_THEME_WHITE
         || (256..=259).contains(&v.id)
         || (270..=271).contains(&v.id)
         || (273..=276).contains(&v.id)
@@ -2518,70 +2520,52 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || v.id == 539
         || (518..=521).contains(&v.id);
 
-    // 1. Sculpted Left Icon Rail Navigation
+    // 1. Left Rail Navigation
     if nav {
         let icon_color = if !v.enabled {
-            FAINT
+            pal.faint
         } else if v.selected {
-            INK_DARK
+            pal.selected_text
         } else if v.hover {
-            0xFFFFFF
+            pal.text
         } else {
-            TEXT2
+            pal.text2
         };
         if v.selected {
-            let glow = Rect::new(r.x - 8.0, r.y - 8.0, r.w + 16.0, r.h + 16.0);
-            c.fill_radial_light(
-                glow,
-                r.x + r.w * 0.5,
-                r.y + r.h * 0.5,
-                r.w * 0.72,
-                r.h * 0.72,
-                (0xFFFFFF, 0.24),
-                (0xFFFFFF, 0.06),
-                (0xFFFFFF, 0.0),
-            );
-            c.fill_vertical(r, 14.0, (0xFFFFFF, 1.0), (0xEFEFEF, 1.0));
+            draw_selected_state(c, r, &pal, 12.0, v.focus);
         } else if v.hover {
-            c.fill_rgba(r, 0xFFFFFF, 0.08, 14.0);
-        }
-        if v.focus {
-            c.border_rgba(r, 0xFFFFFF, 0.90, 1.4, 14.0);
+            c.fill(r, pal.raised, 12.0);
+        } else if v.focus {
+            c.border(r, pal.selected_border, 1.1, 12.0);
         }
         nav_icon(c, v.id - 180, r.x + r.w * 0.5, r.y + 18.5, 18.0, icon_color);
         c.label(&v.label, Rect::new(r.x + 1.0, r.y + 32.0, r.w - 2.0, 14.0), 8.8, icon_color, v.selected, true);
         return;
     }
 
-    // 2. Frameless Underline Tab Bars (Desktop Studio & Preferences)
+    // 2. Tabs (Desktop & Preferences)
     if top_underline_tab {
-        if v.hover && !v.selected && v.enabled {
-            c.fill_rgba(r, WHITE, 0.045, 7.0);
-        }
         if v.selected {
-            let uw = (r.w * 0.62).clamp(24.0, 74.0);
-            let ux = r.x + (r.w - uw) * 0.5;
-            c.fill(Rect::new(ux, r.bottom() - 2.0, uw, 2.0), WHITE, 1.0);
-            let glow = Rect::new(ux - 10.0, r.bottom() - 10.0, uw + 20.0, 14.0);
-            c.fill_radial_light(glow, r.x + r.w * 0.5, r.bottom() - 1.0, uw * 0.6, 8.0, (WHITE, 0.28), (WHITE, 0.08), (WHITE, 0.0));
-        }
-        if v.focus {
-            c.border_rgba(r, WHITE, 0.24, 1.0, 7.0);
+            draw_selected_state(c, r, &pal, 8.0, v.focus);
+        } else if v.hover && v.enabled {
+            c.fill(r, pal.raised, 8.0);
+        } else if v.focus {
+            c.border(r, pal.selected_border, 1.0, 8.0);
         }
         let fg = if !v.enabled {
-            FAINT
+            pal.faint
         } else if v.selected {
-            WHITE
+            pal.selected_text
         } else if v.hover {
-            TEXT
+            pal.text
         } else {
-            TEXT2
+            pal.text2
         };
         c.label(&v.label, r, 11.2, fg, v.selected, true);
         return;
     }
 
-    // 3. Sculptural Performance Profile Tiles (Preferences -> General)
+    // 3. Profile Tiles (Preferences -> General)
     if profile_tile {
         let (title, sub) = match v.id {
             BTN_PREF_PROF_ECO => ("Eco", "Ultra-light · Half on battery"),
@@ -2589,40 +2573,37 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
             _ => ("Adaptive", "Recommended · Auto-pause"),
         };
         if v.selected {
-            c.fill_vertical(r, 12.0, (WHITE, 1.0), (WHITE_HI, 1.0));
+            draw_selected_state(c, r, &pal, 10.0, v.focus);
         } else if v.hover {
-            c.fill_rgba(r, WHITE, 0.085, 12.0);
+            c.fill(r, pal.raised, 10.0);
+            c.border(r, pal.border, 1.0, 10.0);
         } else {
-            c.fill_rgba(r, WHITE, 0.036, 12.0);
+            c.fill(r, pal.bg, 10.0);
+            c.border(r, pal.border, 1.0, 10.0);
         }
-        if v.focus {
-            c.border_rgba(r, WHITE, if v.selected { 0.45 } else { 0.85 }, 1.2, 12.0);
-        }
-        let title_fg = if v.selected { INK_DARK } else { WHITE };
-        let sub_fg = if v.selected { SURFACE_ACTIVE } else { TEXT2 };
+        let title_fg = if v.selected { pal.selected_text } else { pal.text };
         c.label(title, Rect::new(r.x + 12.0, r.y + 11.0, r.w - 24.0, 20.0), 12.5, title_fg, true, false);
-        c.label_rgba(sub, Rect::new(r.x + 12.0, r.y + 32.0, r.w - 24.0, 18.0), 9.2, sub_fg, if v.selected { 0.90 } else { 0.72 }, false, false);
+        c.label(sub, Rect::new(r.x + 12.0, r.y + 32.0, r.w - 24.0, 18.0), 9.2, pal.text2, false, false);
         return;
     }
 
-    // 4. Frameless Segmented Pills (pure text at rest, luminous white pill when active!)
+    // 4. Segmented Pills (uses shared selected-state token cleanly!)
     if segmented_pill {
         if v.selected && v.enabled {
-            c.fill_vertical(r, 8.0, (WHITE, 1.0), (WHITE_HI, 1.0));
+            draw_selected_state(c, r, &pal, 8.0, v.focus);
         } else if v.hover && v.enabled {
-            c.fill_rgba(r, WHITE, 0.065, 8.0);
-        }
-        if v.focus {
-            c.border_rgba(r, WHITE, if v.selected { 0.35 } else { 0.85 }, 1.2, 8.0);
+            c.fill(r, pal.raised, 8.0);
+        } else if v.focus {
+            c.border(r, pal.selected_border, 1.0, 8.0);
         }
         let fg = if !v.enabled {
-            FAINT
+            pal.faint
         } else if v.selected {
-            INK_DARK
+            pal.selected_text
         } else if v.hover {
-            WHITE
+            pal.text
         } else {
-            TEXT2
+            pal.text2
         };
         c.label(&v.label, r, 10.5, fg, v.selected, true);
         return;
@@ -2630,63 +2611,67 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
 
     // 5. Swatches (Custom Glow, Widget Accent)
     if v.id == crate::layout::BTN_TOPBAR_GLOW_CUSTOM {
-        if v.selected || v.hover || v.focus {
-            c.fill_rgba(r, WHITE, if v.selected { 0.14 } else { 0.06 }, 8.0);
-            c.border_rgba(r, WHITE, if v.selected || v.focus { 0.88 } else { 0.25 }, 1.2, 8.0);
+        if v.selected {
+            draw_selected_state(c, r, &pal, 8.0, v.focus);
         } else {
-            c.fill_rgba(r, WHITE, 0.035, 8.0);
+            c.fill(r, if v.hover { pal.raised } else { pal.bg }, 8.0);
+            c.border(r, if v.focus { pal.selected_border } else { pal.border }, 1.0, 8.0);
         }
         let hex_part = v.label.rsplit('#').next().unwrap_or("E6E6EA").trim();
-        let custom_rgb = u32::from_str_radix(hex_part, 16).unwrap_or(WHITE);
+        let custom_rgb = u32::from_str_radix(hex_part, 16).unwrap_or(pal.text);
         c.dot(
             r.x + 14.0,
             r.y + r.h * 0.5,
             5.5,
-            if v.enabled { custom_rgb } else { FAINT },
+            if v.enabled { custom_rgb } else { pal.faint },
         );
         let fg = if !v.enabled {
-            FAINT
-        } else if v.selected || v.hover {
-            WHITE
+            pal.faint
+        } else if v.selected {
+            pal.selected_text
+        } else if v.hover {
+            pal.text
         } else {
-            TEXT2
+            pal.text2
         };
         c.label(&v.label, Rect::new(r.x + 22.0, r.y, r.w - 26.0, r.h), 9.4, fg, v.selected, true);
         return;
     }
     if (522..=527).contains(&v.id) {
         let idx = (v.id - 522) as usize;
-        if v.selected || v.hover || v.focus {
-            c.fill_rgba(r, WHITE, if v.selected { 0.14 } else { 0.06 }, 8.0);
-            c.border_rgba(r, WHITE, if v.selected || v.focus { 0.88 } else { 0.25 }, 1.2, 8.0);
+        if v.selected {
+            draw_selected_state(c, r, &pal, 8.0, v.focus);
+        } else if v.hover || v.focus {
+            c.fill(r, pal.raised, 8.0);
+            c.border(r, if v.focus { pal.selected_border } else { pal.border }, 1.0, 8.0);
         }
-        let swatch = WIDGET_ACCENT_PRESETS.get(idx).map(|x| x.1).unwrap_or(WHITE);
-        c.dot(r.x + r.w / 2.0, r.y + r.h / 2.0, if v.selected { 7.5 } else { 6.5 }, if v.enabled { swatch } else { FAINT });
+        let swatch = WIDGET_ACCENT_PRESETS.get(idx).map(|x| x.1).unwrap_or(pal.text);
+        c.dot(r.x + r.w / 2.0, r.y + r.h / 2.0, if v.selected { 7.5 } else { 6.5 }, if v.enabled { swatch } else { pal.faint });
         return;
     }
 
-    // 6. Visual Preview Style Tiles (Taskbar / Start Menu / Framing) — zero harsh idle border!
+    // 6. Visual Preview Style Tiles & Framing (Fill/Fit/Stretch/Center)
     if fit_segment || style_preview_tile {
         let tile_r = if style_preview_tile { 11.0 } else { 8.0 };
         if v.selected {
-            c.fill_vertical(r, tile_r, (WHITE, 0.13), (WHITE, 0.06));
-            c.border_rgba(r, WHITE, 0.56, 1.1, tile_r);
-            c.catchlight_bar(r, 0.18, 0.55);
+            draw_selected_state(c, r, &pal, tile_r, v.focus);
         } else if v.hover {
-            c.fill_rgba(r, WHITE, 0.065, tile_r);
+            c.fill(r, pal.raised, tile_r);
+            c.border(r, pal.border, 1.0, tile_r);
         } else {
-            c.fill_rgba(r, WHITE, 0.028, tile_r);
+            c.fill(r, pal.bg, tile_r);
+            c.border(r, pal.border, 1.0, tile_r);
         }
-        if v.focus {
-            c.border_rgba(r, WHITE, 0.90, 1.4, tile_r);
+        if v.focus && !v.selected {
+            c.border(r, pal.selected_border, 1.2, tile_r);
         }
-        let tint = if v.enabled { TEXT2 } else { FAINT };
+        let tint = if v.enabled { pal.text2 } else { pal.faint };
         if (402..=404).contains(&v.id) || (620..=622).contains(&v.id) {
-            taskbar_style_glyph(c, r, v.id, v.selected, tint);
+            taskbar_style_glyph(c, r, v.id, v.selected, tint, &pal);
         } else if (465..=467).contains(&v.id) || (628..=630).contains(&v.id) {
-            start_menu_style_glyph(c, r, v.id, v.selected, tint);
+            start_menu_style_glyph(c, r, v.id, v.selected, tint, &pal);
         } else {
-            fit_glyph(c, r, &v.label, v.selected, tint);
+            fit_glyph(c, r, &v.label, v.selected, tint, &pal);
         }
         let label_y = if style_preview_tile { r.y + 30.0 } else { r.y + 21.0 };
         c.label(
@@ -2694,11 +2679,11 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
             Rect::new(r.x + 2.0, label_y, r.w - 4.0, (r.bottom() - label_y - 2.0).max(13.0)),
             9.2,
             if !v.enabled {
-                FAINT
+                pal.faint
             } else if v.selected {
-                WHITE
+                pal.selected_text
             } else {
-                TEXT2
+                pal.text2
             },
             v.selected,
             true,
@@ -2706,100 +2691,73 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         return;
     }
 
-    // 7. Frameless Toggle Rows
+    // 7. Toggle Rows
     if v.toggle {
         if v.hover || v.focus {
-            c.fill_rgba(r, WHITE, 0.045, 8.0);
+            c.fill(r, pal.raised, 8.0);
         }
         if v.focus {
-            c.border_rgba(r, WHITE, 0.55, 1.0, 8.0);
+            c.border(r, pal.selected_border, 1.0, 8.0);
         }
         c.label(
             &v.label,
             Rect::new(r.x + 4.0, r.y, r.w - 52.0, r.h),
             11.5,
-            if v.enabled { TEXT } else { MUTED },
+            if v.enabled { pal.text } else { pal.text2 },
             false,
             false,
         );
-        switch_control(c, r, v.selected, v.enabled);
+        switch_control(c, r, v.selected, v.enabled, &pal);
         return;
     }
 
-    // 8. Luminous Primary CTA / Frameless Utility Icon / Ghost Secondary Button
+    // 8. Primary & Secondary Buttons (Shared monochrome selected/raised styling — never solid white block!)
     let mut fg = if v.enabled {
-        if v.hover || v.selected { WHITE } else { TEXT }
+        if v.hover || v.selected { pal.selected_text } else { pal.text }
     } else {
-        FAINT
+        pal.faint
     };
 
     if v.primary {
         if v.enabled {
-            let halo = Rect::new(r.x - 10.0, r.y - 6.0, r.w + 20.0, r.h + 12.0);
-            c.fill_radial_light(
-                halo,
-                r.x + r.w * 0.5,
-                r.y + r.h * 0.5,
-                r.w * 0.62,
-                r.h * 0.85,
-                (WHITE, 0.22),
-                (WHITE, 0.06),
-                (WHITE, 0.0),
+            c.fill(
+                r,
+                if v.pressed { pal.panel } else if v.hover { pal.raised } else { pal.selected_fill },
+                9.0,
             );
-            let top = if v.pressed { WHITE_PRESS } else { WHITE };
-            let bot = if v.pressed { WHITE_PRESS } else { WHITE_HI };
-            c.fill_vertical(r, 9.0, (top, 1.0), (bot, 1.0));
-            if v.focus {
-                c.border_rgba(r, INK_DARK, 0.55, 1.4, 9.0);
-            }
-            fg = INK_DARK;
+            c.border_rgba(
+                r,
+                pal.selected_border,
+                if v.hover || v.focus { 1.0 } else { 0.85 },
+                1.15,
+                9.0,
+            );
+            fg = pal.selected_text;
         } else {
-            c.fill_rgba(r, WHITE, 0.05, 9.0);
-            fg = FAINT;
+            c.fill(r, pal.panel, 9.0);
+            c.border(r, pal.border, 1.0, 9.0);
+            fg = pal.faint;
         }
     } else if icon_ghost {
-        if v.selected || v.pressed {
-            c.fill_rgba(r, WHITE, 0.14, 8.0);
-        } else if v.hover {
-            c.fill_rgba(r, WHITE, 0.085, 8.0);
+        if v.selected || v.pressed || v.hover {
+            c.fill(r, pal.raised, 8.0);
         }
         if v.focus {
-            c.border_rgba(r, WHITE, 0.78, 1.2, 8.0);
+            c.border(r, pal.selected_border, 1.0, 8.0);
         }
     } else if v.id == BTN_TOPBAR_PREVIEW_MODE {
-        c.fill_rgba(
-            r,
-            WHITE,
-            if v.pressed {
-                0.15
-            } else if v.hover {
-                0.11
-            } else {
-                0.068
-            },
-            8.0,
-        );
-        if v.focus || v.hover {
-            c.border_rgba(r, WHITE, if v.focus { 0.75 } else { 0.26 }, 1.0, 8.0);
-        }
-        fg = WHITE;
+        c.fill(r, if v.hover || v.pressed { pal.raised } else { pal.panel }, 8.0);
+        c.border(r, if v.focus || v.hover { pal.selected_border } else { pal.border }, 1.0, 8.0);
+        fg = pal.text;
     } else if !v.enabled {
-        c.fill_rgba(r, WHITE, 0.025, 8.0);
+        c.fill(r, pal.panel, 8.0);
+        c.border(r, pal.border, 1.0, 8.0);
     } else {
-        c.fill_rgba(
-            r,
-            WHITE,
-            if v.selected || v.pressed {
-                0.14
-            } else if v.hover {
-                0.098
-            } else {
-                0.045
-            },
-            8.0,
-        );
-        if v.focus {
-            c.border_rgba(r, WHITE, 0.85, 1.3, 8.0);
+        if v.selected {
+            draw_selected_state(c, r, &pal, 8.0, v.focus);
+        } else {
+            c.fill(r, if v.pressed || v.hover { pal.raised } else { pal.panel }, 8.0);
+            c.border(r, if v.focus { pal.selected_border } else { pal.border }, 1.0, 8.0);
         }
     }
 
@@ -2818,39 +2776,41 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         c.line(cx - 4.0, cy + if up { 2.5 } else { -2.5 }, cx, cy - if up { 2.5 } else { -2.5 }, fg, 1.4);
         c.line(cx, cy - if up { 2.5 } else { -2.5 }, cx + 4.0, cy + if up { 2.5 } else { -2.5 }, fg, 1.4);
     } else if v.id == 142 {
-        star_icon(c, r.x + r.w / 2.0, r.y + r.h / 2.0 - 0.5, 6.2, if v.selected { WHITE } else { fg });
+        star_icon(c, r.x + r.w / 2.0, r.y + r.h / 2.0 - 0.5, 6.2, if v.selected { pal.selected_text } else { fg });
     } else if v.id == 143 {
-        pin_icon(c, r.x + r.w / 2.0, r.y + r.h / 2.0, 7.2, if v.selected { WHITE } else { fg });
+        pin_icon(c, r.x + r.w / 2.0, r.y + r.h / 2.0, 7.2, if v.selected { pal.selected_text } else { fg });
     } else {
         let inset = if r.w < 96.0 { 4.0 } else { 6.0 };
         let font_size = if v.primary { 11.5 } else if r.w < 96.0 { 10.0 } else { 11.0 };
-        c.label(&v.label, Rect::new(r.x + inset, r.y, r.w - 2.0 * inset, r.h), font_size, fg, v.primary, true);
+        c.label(&v.label, Rect::new(r.x + inset, r.y, r.w - 2.0 * inset, r.h), font_size, fg, v.primary || v.selected, true);
     }
 }
 
 pub fn dropdown(c: &mut Canvas, r: Rect, v: &Component) {
-    c.fill_rgba(
+    let pal = ui_palette(v.dark);
+    c.fill(
         r,
-        WHITE,
         if !v.enabled {
-            0.020
+            pal.bg
         } else if v.pressed || v.hover {
-            0.085
+            pal.raised
         } else {
-            0.045
+            pal.panel
         },
         8.0,
     );
-    if v.focus || v.pressed {
-        c.border_rgba(r, WHITE, 0.72, 1.2, 8.0);
-    } else if v.hover && v.enabled {
-        c.border_rgba(r, WHITE, 0.18, 1.0, 8.0);
-    }
-    c.label(&v.label, Rect::new(r.x + 11.0, r.y, r.w - 28.0, r.h), 11.0, if v.enabled { TEXT } else { MUTED }, false, false);
-    chevron(c, r.right() - 18.0, r.y + r.h / 2.0 - 2.0, if v.enabled { TEXT2 } else { FAINT });
+    c.border(
+        r,
+        if v.focus || v.pressed { pal.selected_border } else { pal.border },
+        1.0,
+        8.0,
+    );
+    c.label(&v.label, Rect::new(r.x + 11.0, r.y, r.w - 28.0, r.h), 11.0, if v.enabled { pal.text } else { pal.text2 }, false, false);
+    chevron(c, r.right() - 18.0, r.y + r.h / 2.0 - 2.0, if v.enabled { pal.text2 } else { pal.faint });
 }
 
 pub fn slider(c: &mut Canvas, r: Rect, v: &Component) {
+    let pal = ui_palette(v.dark);
     let left = r.x + 6.0;
     let right = r.x + r.w - 6.0;
     let y = r.y + r.h / 2.0;
@@ -2861,43 +2821,39 @@ pub fn slider(c: &mut Canvas, r: Rect, v: &Component) {
     }
     .clamp(0.0, 1.0);
     let x = left + (right - left) * fraction;
-    c.line_rgba(left, y, right, y, WHITE, 0.14, 3.5);
-    c.line_rgba(left, y, x, y, WHITE, if v.enabled { 0.96 } else { 0.25 }, 3.5);
-    if v.enabled {
-        let halo = Rect::new(x - 14.0, y - 14.0, 28.0, 28.0);
-        c.fill_radial_light(halo, x, y, 13.0, 13.0, (WHITE, 0.28), (WHITE, 0.08), (WHITE, 0.0));
-    }
+    c.line(left, y, right, y, pal.border, 3.5);
+    c.line(left, y, x, y, if v.enabled { pal.text } else { pal.faint }, 3.5);
     if v.focus {
-        c.border_rgba(r, WHITE, 0.45, 1.0, 6.0);
+        c.border(r, pal.selected_border, 1.0, 6.0);
     }
-    c.dot(x, y, if v.pressed { 7.5 } else { 6.5 }, if v.enabled { WHITE } else { FAINT });
-    c.dot(x, y, 2.4, if v.enabled { INK_DARK } else { SURFACE_HI });
+    c.dot(x, y, if v.pressed { 7.5 } else { 6.5 }, if v.enabled { pal.selected_text } else { pal.faint });
+    c.dot(x, y, 2.4, pal.bg);
 }
 
 pub fn library_item(c: &mut Canvas, r: Rect, v: &Component, detail: &str, status: &str) {
+    let pal = ui_palette(v.dark);
     let playing = status == "Playing";
     if v.selected {
-        c.fill_rgba(r, WHITE, 0.095, 10.0);
-        c.fill(Rect::new(r.x + 2.0, r.y + 12.0, 2.4, r.h - 24.0), WHITE, 1.2);
+        draw_selected_state(c, r, &pal, 10.0, v.focus);
     } else if v.hover {
-        c.fill_rgba(r, WHITE, 0.05, 10.0);
+        c.fill(r, pal.raised, 10.0);
     }
     if v.focus && !v.selected {
-        c.border_rgba(r, WHITE, 0.72, 1.2, 10.0);
+        c.border(r, pal.selected_border, 1.0, 10.0);
     }
 
     let thumb_h = (LIBRARY_ROW_HEIGHT - 18.0).max(40.0);
     let thumb = Rect::new(r.x + 9.0, r.y + (r.h - thumb_h) / 2.0, 56.0, thumb_h);
-    c.fill_rgba(thumb, PURE_BLACK, 0.50, 7.0);
+    c.fill(thumb, pal.bg, 7.0);
     if let Some(image) = &v.image {
         c.image(image, Rect::new(thumb.x + 1.0, thumb.y + 1.0, thumb.w - 2.0, thumb.h - 2.0), true, false);
     } else {
-        film_icon(c, thumb.x + thumb.w / 2.0, thumb.y + thumb.h / 2.0, 19.0, FAINT);
+        film_icon(c, thumb.x + thumb.w / 2.0, thumb.y + thumb.h / 2.0, 19.0, pal.faint);
     }
-    c.label(&v.label, Rect::new(r.x + 73.0, r.y + 7.0, r.w - 80.0, 18.0), 11.5, if v.selected { WHITE } else { TEXT }, v.selected, false);
-    c.label_rgba(detail, Rect::new(r.x + 73.0, r.y + 25.0, r.w - 80.0, 15.0), 9.2, WHITE, 0.44, false, false);
-    c.dot(r.x + 77.0, r.y + r.h - 13.0, 2.2, if playing { WHITE } else { FAINT });
-    c.label_rgba(status, Rect::new(r.x + 84.0, r.y + r.h - 21.0, r.w - 92.0, 15.0), 9.2, WHITE, if playing { 0.88 } else { 0.44 }, false, false);
+    c.label(&v.label, Rect::new(r.x + 73.0, r.y + 7.0, r.w - 80.0, 18.0), 11.5, if v.selected { pal.selected_text } else { pal.text }, v.selected, false);
+    c.label(detail, Rect::new(r.x + 73.0, r.y + 25.0, r.w - 80.0, 15.0), 9.2, pal.text2, false, false);
+    c.dot(r.x + 77.0, r.y + r.h - 13.0, 2.2, if playing { pal.selected_text } else { pal.faint });
+    c.label(status, Rect::new(r.x + 84.0, r.y + r.h - 21.0, r.w - 92.0, 15.0), 9.2, if playing { pal.text } else { pal.text2 }, false, false);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2941,22 +2897,23 @@ pub struct SetupModalState {
     pub apply_start_menu: bool,
     pub auto_optimize_wallpapers: bool,
     pub is_win11: bool,
+    pub dark_theme: bool,
     pub hover_hit: i32,
     pub pressed_hit: i32,
 }
 
-fn draw_mono_switch(c: &mut Canvas, rx: f32, cy: f32, on: bool, enabled: bool) {
+fn draw_mono_switch(c: &mut Canvas, rx: f32, cy: f32, on: bool, enabled: bool, pal: &UiPalette) {
     let sw = 38.0;
     let sh = 20.0;
     let track = Rect::new(rx - sw, cy - sh * 0.5, sw, sh);
     if on && enabled {
-        c.fill(track, WHITE, sh * 0.5);
+        draw_selected_state(c, track, pal, sh * 0.5, false);
     } else {
-        c.fill_rgba(track, WHITE, if enabled { 0.10 } else { 0.04 }, sh * 0.5);
-        c.border_rgba(track, WHITE, if enabled { 0.14 } else { 0.06 }, 1.0, sh * 0.5);
+        c.fill(track, pal.panel, sh * 0.5);
+        c.border(track, pal.border, 1.0, sh * 0.5);
     }
     let kx = if on && enabled { track.right() - 10.0 } else { track.x + 10.0 };
-    c.dot(kx, cy, 6.5, if !enabled { FAINT } else if on { INK_DARK } else { TEXT2 });
+    c.dot(kx, cy, 6.5, if !enabled { pal.faint } else if on { pal.selected_text } else { pal.text2 });
 }
 
 pub struct WebUrlModalLayout {
@@ -2974,6 +2931,7 @@ pub struct WebUrlModalState<'a> {
     pub text: &'a str,
     pub status_hint: &'a str,
     pub is_valid: bool,
+    pub dark_theme: bool,
     pub hover_hit: i32,
     pub pressed_hit: i32,
     pub preview_loading: bool,
@@ -3017,22 +2975,22 @@ pub fn web_url_modal_hit(x: f32, y: f32, win_w: f32, win_h: f32) -> i32 {
 }
 
 pub fn web_url_modal(c: &mut Canvas, win_w: f32, win_h: f32, state: &WebUrlModalState<'_>) {
+    let pal = ui_palette(state.dark_theme);
     let m = web_url_modal_layout(win_w, win_h);
     c.offset(0.0, 0.0);
-    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), PURE_BLACK, 0.82, 0.0);
-    c.fill_vertical(m.card, 18.0, (SURFACE, 0.99), (PURE_BLACK, 0.99));
-    c.border_rgba(m.card, WHITE, 0.22, 1.1, 18.0);
-    c.catchlight_bar(m.card, 0.14, 0.45);
+    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), pal.bg, 0.82, 0.0);
+    c.fill(m.card, pal.panel, 18.0);
+    c.border(m.card, pal.border, 1.1, 18.0);
 
     let px = m.card.x + 26.0;
     let cw = m.card.w - 52.0;
-    eyebrow(c, "WEB & YOUTUBE WALLPAPER", Rect::new(px, m.card.y + 18.0, cw, 14.0));
-    c.label("Paste any URL or YouTube link", Rect::new(px, m.card.y + 34.0, cw, 26.0), 18.0, WHITE, true, false);
-    c.label_rgba("Supports watch, Shorts, Live, youtu.be, HTTPS webpages, or local .html files.", Rect::new(px, m.card.y + 62.0, cw, 16.0), 10.2, WHITE, 0.48, false, false);
+    eyebrow_pal(c, "WEB & YOUTUBE WALLPAPER", Rect::new(px, m.card.y + 18.0, cw, 14.0), &pal);
+    c.label("Paste any URL or YouTube link", Rect::new(px, m.card.y + 34.0, cw, 26.0), 18.0, pal.text, true, false);
+    c.label("Supports watch, Shorts, Live, youtu.be, HTTPS webpages, or local .html files.", Rect::new(px, m.card.y + 62.0, cw, 16.0), 10.2, pal.text2, false, false);
 
     // Focused input box
-    c.fill_rgba(m.input, 0x0A0A0A, 0.98, 9.0);
-    c.border_rgba(m.input, WHITE, 0.36, 1.1, 9.0);
+    c.fill(m.input, pal.bg, 9.0);
+    c.border(m.input, pal.selected_border, 1.1, 9.0);
     let shown = if state.text.is_empty() {
         "https://www.youtube.com/watch?v=..."
     } else {
@@ -3044,35 +3002,33 @@ pub fn web_url_modal(c: &mut Canvas, win_w: f32, win_h: f32, state: &WebUrlModal
     } else {
         shown.to_string()
     };
-    c.label_rgba(
+    c.label(
         &clipped,
         Rect::new(m.input.x + 12.0, m.input.y, m.input.w - 24.0, m.input.h),
         11.2,
-        WHITE,
-        if state.text.is_empty() { 0.30 } else { 0.94 },
+        if state.text.is_empty() { pal.text2 } else { pal.text },
         false,
         false,
     );
 
     // Paste button
-    c.fill_rgba(m.paste_btn, WHITE, if state.hover_hit == 3 { 0.16 } else { 0.08 }, 9.0);
-    c.border_rgba(m.paste_btn, WHITE, 0.22, 1.0, 9.0);
-    c.label("Paste", m.paste_btn, 10.5, WHITE, true, true);
+    c.fill(m.paste_btn, if state.hover_hit == 3 { pal.raised } else { pal.panel }, 9.0);
+    c.border(m.paste_btn, pal.border, 1.0, 9.0);
+    c.label("Paste", m.paste_btn, 10.5, pal.text, true, true);
 
     // Live validation line
-    c.label_rgba(
+    c.label(
         state.status_hint,
         Rect::new(px, m.input.bottom() + 8.0, cw, 16.0),
         10.0,
-        WHITE,
-        if state.is_valid { 0.82 } else { 0.50 },
+        if state.is_valid { pal.text } else { pal.text2 },
         state.is_valid,
         false,
     );
 
     // Live 16:9 thumbnail preview card
     let pv = m.preview;
-    c.fill_rgba(pv, 0x0A0A0A, 0.98, 12.0);
+    c.fill(pv, pal.bg, 12.0);
     if let Some(still) = state.preview_still {
         c.clip(pv);
         c.image_fit(still, pv, "fill");
@@ -3100,45 +3056,55 @@ pub fn web_url_modal(c: &mut Canvas, win_w: f32, win_h: f32, state: &WebUrlModal
     } else if state.preview_loading {
         let cx = pv.x + pv.w * 0.5;
         let cy = pv.y + pv.h * 0.44;
-        c.circle_rgba(cx, cy, 18.0, WHITE, 0.22, 1.2);
-        c.label_rgba("Fetching live preview…", Rect::new(pv.x + 16.0, cy + 24.0, pv.w - 32.0, 18.0), 10.6, WHITE, 0.62, false, true);
+        c.circle_rgba(cx, cy, 18.0, pal.border, 1.0, 1.2);
+        c.label("Fetching live preview…", Rect::new(pv.x + 16.0, cy + 24.0, pv.w - 32.0, 18.0), 10.6, pal.text2, false, true);
     } else if state.is_valid {
         let cx = pv.x + pv.w * 0.5;
         let cy = pv.y + pv.h * 0.42;
-        c.circle_rgba(cx, cy, 20.0, WHITE, 0.24, 1.2);
-        c.label("▶", Rect::new(cx - 12.0, cy - 12.0, 26.0, 24.0), 12.0, WHITE, true, true);
-        c.label_rgba(state.preview_title, Rect::new(pv.x + 16.0, cy + 24.0, pv.w - 32.0, 18.0), 11.2, WHITE, 0.78, true, true);
+        c.circle_rgba(cx, cy, 20.0, pal.border, 1.0, 1.2);
+        c.label("▶", Rect::new(cx - 12.0, cy - 12.0, 26.0, 24.0), 12.0, pal.text, true, true);
+        c.label(state.preview_title, Rect::new(pv.x + 16.0, cy + 24.0, pv.w - 32.0, 18.0), 11.2, pal.text, true, true);
     } else {
-        c.label_rgba("Live preview appears automatically when you paste a valid link.", pv, 10.4, WHITE, 0.34, false, true);
+        c.label("Live preview appears automatically when you paste a valid link.", pv, 10.4, pal.text2, false, true);
     }
-    c.border_rgba(pv, WHITE, if state.is_valid { 0.20 } else { 0.10 }, 1.0, 12.0);
+    c.border(pv, if state.is_valid { pal.selected_border } else { pal.border }, 1.0, 12.0);
 
     // Bottom actions
-    c.fill_rgba(m.local_btn, WHITE, if state.hover_hit == 4 { 0.14 } else { 0.06 }, 9.0);
-    c.label("Local .html…", m.local_btn, 10.2, TEXT, false, true);
-    c.fill_rgba(m.cancel_btn, WHITE, if state.hover_hit == 5 { 0.12 } else { 0.0 }, 9.0);
-    c.label("Cancel", m.cancel_btn, 10.2, TEXT2, false, true);
+    c.fill(m.local_btn, if state.hover_hit == 4 { pal.raised } else { pal.panel }, 9.0);
+    c.border(m.local_btn, pal.border, 1.0, 9.0);
+    c.label("Local .html…", m.local_btn, 10.2, pal.text, false, true);
+    if state.hover_hit == 5 {
+        c.fill(m.cancel_btn, pal.raised, 9.0);
+    }
+    c.label("Cancel", m.cancel_btn, 10.2, pal.text2, false, true);
 
-    c.fill_rgba(m.add_btn, WHITE, if !state.is_valid { 0.04 } else if state.hover_hit == 2 { 0.16 } else { 0.10 }, 9.0);
-    c.label_rgba("Add Only", m.add_btn, 10.5, WHITE, if state.is_valid { 0.92 } else { 0.32 }, true, true);
+    c.fill(m.add_btn, if !state.is_valid { pal.panel } else if state.hover_hit == 2 { pal.raised } else { pal.panel }, 9.0);
+    c.border(m.add_btn, pal.border, 1.0, 9.0);
+    c.label("Add Only", m.add_btn, 10.5, if state.is_valid { pal.text } else { pal.faint }, true, true);
 
-    c.fill_rgba(m.apply_btn, WHITE, if !state.is_valid { 0.20 } else if state.pressed_hit == 1 { 0.84 } else { 0.98 }, 9.0);
-    c.label_rgba("Add & Apply", m.apply_btn, 10.8, if state.is_valid { INK_DARK } else { MUTED }, 1.0, true, true);
+    if state.is_valid {
+        draw_selected_state(c, m.apply_btn, &pal, 9.0, state.hover_hit == 1 || state.pressed_hit == 1);
+        c.label("Add & Apply", m.apply_btn, 10.8, pal.selected_text, true, true);
+    } else {
+        c.fill(m.apply_btn, pal.panel, 9.0);
+        c.border(m.apply_btn, pal.border, 1.0, 9.0);
+        c.label("Add & Apply", m.apply_btn, 10.8, pal.faint, true, true);
+    }
 }
 
 pub fn setup_modal(c: &mut Canvas, win_w: f32, win_h: f32, state: &SetupModalState) {
+    let pal = ui_palette(state.dark_theme);
     let m = setup_modal_layout(win_w, win_h);
     c.offset(0.0, 0.0);
-    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), PURE_BLACK, 0.82, 0.0);
-    c.fill_vertical(m.card, 18.0, (SURFACE, 0.99), (PURE_BLACK, 0.99));
-    c.border_rgba(m.card, WHITE, 0.22, 1.1, 18.0);
-    c.catchlight_bar(m.card, 0.14, 0.45);
+    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), pal.bg, 0.82, 0.0);
+    c.fill(m.card, pal.panel, 18.0);
+    c.border(m.card, pal.border, 1.1, 18.0);
 
     let pad_x = m.card.x + 28.0;
     let cw = m.card.w - 56.0;
-    eyebrow(c, "RECOMMENDED SETUP", Rect::new(pad_x, m.card.y + 20.0, cw, 14.0));
-    c.label("Choose your defaults", Rect::new(pad_x, m.card.y + 36.0, cw, 28.0), 19.0, WHITE, true, false);
-    whisper_divider(c, pad_x, m.row_taskbar.y - 4.0, pad_x + cw);
+    eyebrow_pal(c, "RECOMMENDED SETUP", Rect::new(pad_x, m.card.y + 20.0, cw, 14.0), &pal);
+    c.label("Choose your defaults", Rect::new(pad_x, m.card.y + 36.0, cw, 28.0), 19.0, pal.text, true, false);
+    whisper_divider_pal(c, pad_x, m.row_taskbar.y - 4.0, pad_x + cw, &pal);
 
     let rows = [
         (1, m.row_taskbar, "Auto-apply Taskbar styling", "Transparent monochrome bar styling on Windows 10 & 11", state.apply_taskbar, true),
@@ -3147,17 +3113,17 @@ pub fn setup_modal(c: &mut Canvas, win_w: f32, win_h: f32, state: &SetupModalSta
     ];
     for (idx, rect, title, sub, on, enabled) in rows {
         if enabled && state.hover_hit == idx {
-            c.fill_rgba(rect, WHITE, 0.045, 8.0);
+            c.fill(rect, pal.raised, 8.0);
         }
         let text_w = rect.w - 54.0;
-        c.label(title, Rect::new(rect.x + 6.0, rect.y + 9.0, text_w, 18.0), 12.5, if enabled { TEXT } else { MUTED }, true, false);
-        c.label_rgba(sub, Rect::new(rect.x + 6.0, rect.y + 28.0, text_w, 16.0), 10.5, WHITE, 0.44, false, false);
-        draw_mono_switch(c, rect.right() - 6.0, rect.y + rect.h * 0.5, on, enabled);
-        whisper_divider(c, rect.x, rect.bottom(), rect.right());
+        c.label(title, Rect::new(rect.x + 6.0, rect.y + 9.0, text_w, 18.0), 12.5, if enabled { pal.text } else { pal.faint }, true, false);
+        c.label(sub, Rect::new(rect.x + 6.0, rect.y + 28.0, text_w, 16.0), 10.5, pal.text2, false, false);
+        draw_mono_switch(c, rect.right() - 6.0, rect.y + rect.h * 0.5, on, enabled, &pal);
+        whisper_divider_pal(c, rect.x, rect.bottom(), rect.right(), &pal);
     }
 
-    c.fill_vertical(m.apply, 10.0, (if state.pressed_hit == 4 { WHITE_PRESS } else { WHITE }, 1.0), (if state.pressed_hit == 4 { WHITE_PRESS } else { WHITE_HI }, 1.0));
-    c.label("Apply & Continue", m.apply, 12.5, INK_DARK, true, true);
+    draw_selected_state(c, m.apply, &pal, 10.0, state.hover_hit == 4 || state.pressed_hit == 4);
+    c.label("Apply & Continue", m.apply, 12.5, pal.selected_text, true, true);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3209,15 +3175,18 @@ pub fn update_modal_hit_for(x: f32, y: f32, win_w: f32, win_h: f32, has_installe
     else { -1 }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn update_modal(
     c: &mut Canvas,
     win_w: f32,
     win_h: f32,
     info: &krack_core::updates::UpdateInfo,
     install_state: &UpdateInstallState,
+    dark_theme: bool,
     hover_hit: i32,
     pressed_hit: i32,
 ) {
+    let pal = ui_palette(dark_theme);
     let has_installer = !info.installer_url.is_empty();
     let m = update_modal_layout_for(win_w, win_h, has_installer);
     let busy = matches!(
@@ -3227,30 +3196,30 @@ pub fn update_modal(
             | UpdateInstallState::Launching
     );
     c.offset(0.0, 0.0);
-    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), PURE_BLACK, 0.78, 0.0);
-    c.fill_vertical(m.card, 18.0, (SURFACE, 0.99), (PURE_BLACK, 0.99));
-    c.border_rgba(m.card, WHITE, 0.24, 1.1, 18.0);
-    c.catchlight_bar(m.card, 0.14, 0.48);
+    c.fill_rgba(Rect::new(0.0, 0.0, win_w, win_h), pal.bg, 0.78, 0.0);
+    c.fill(m.card, pal.panel, 18.0);
+    c.border(m.card, pal.border, 1.1, 18.0);
 
     let pad_x = m.card.x + 24.0;
     let content_w = m.card.w - 48.0;
     let short = krack_core::updates::short_version(&info.version);
-    eyebrow(c, "NEW RELEASE AVAILABLE", Rect::new(pad_x, m.card.y + 18.0, content_w - 40.0, 14.0));
-    c.label(&format!("KRACK {short} is ready"), Rect::new(pad_x, m.card.y + 34.0, content_w - 40.0, 30.0), 19.0, WHITE, true, false);
+    eyebrow_pal(c, "NEW RELEASE AVAILABLE", Rect::new(pad_x, m.card.y + 18.0, content_w - 40.0, 14.0), &pal);
+    c.label(&format!("KRACK {short} is ready"), Rect::new(pad_x, m.card.y + 34.0, content_w - 40.0, 30.0), 19.0, pal.text, true, false);
 
-    c.fill_rgba(m.close, WHITE, if pressed_hit == 3 { 0.14 } else if hover_hit == 3 { 0.09 } else { 0.04 }, 8.0);
-    c.label("×", m.close, 15.0, if busy { MUTED } else { TEXT }, false, true);
+    c.fill(m.close, if pressed_hit == 3 || hover_hit == 3 { pal.raised } else { pal.panel }, 8.0);
+    c.border(m.close, pal.border, 1.0, 8.0);
+    c.label("×", m.close, 15.0, if busy { pal.faint } else { pal.text }, false, true);
 
     let lead = if info.notes.trim().is_empty() {
         "A newer official release of KRACK is available on GitHub."
     } else {
         info.notes.trim()
     };
-    c.label(lead, Rect::new(pad_x, m.card.y + 70.0, content_w, 40.0), 12.0, TEXT, false, false);
+    c.label(lead, Rect::new(pad_x, m.card.y + 70.0, content_w, 40.0), 12.0, pal.text, false, false);
 
     let div_y = m.card.y + 116.0;
-    whisper_divider(c, pad_x, div_y, m.card.right() - 24.0);
-    eyebrow(c, "WHAT'S NEW & FIXED", Rect::new(pad_x, div_y + 12.0, content_w, 16.0));
+    whisper_divider_pal(c, pad_x, div_y, m.card.right() - 24.0, &pal);
+    eyebrow_pal(c, "WHAT'S NEW & FIXED", Rect::new(pad_x, div_y + 12.0, content_w, 16.0), &pal);
 
     let footer_div_y = m.card.bottom() - 68.0;
     let show_strip = !has_installer || !matches!(install_state, UpdateInstallState::Idle);
@@ -3261,18 +3230,18 @@ pub fn update_modal(
     for (idx, item) in items.iter().enumerate() {
         let row_y = list_top + idx as f32 * 25.0;
         if row_y + 22.0 > list_bottom { break; }
-        c.fill(Rect::new(pad_x + 2.0, row_y + 8.0, 4.0, 4.0), if idx == 0 { WHITE } else { TEXT2 }, 2.0);
-        c.label(item, Rect::new(pad_x + 14.0, row_y, content_w - 14.0, 20.0), 11.2, if idx == 0 { TEXT } else { TEXT2 }, false, false);
+        c.fill(Rect::new(pad_x + 2.0, row_y + 8.0, 4.0, 4.0), if idx == 0 { pal.text } else { pal.text2 }, 2.0);
+        c.label(item, Rect::new(pad_x + 14.0, row_y, content_w - 14.0, 20.0), 11.2, if idx == 0 { pal.text } else { pal.text2 }, false, false);
     }
 
     if !has_installer {
-        c.fill_rgba(m.progress, WHITE, 0.05, 8.0);
-        c.border_rgba(m.progress, WHITE, 0.16, 1.0, 8.0);
+        c.fill(m.progress, pal.bg, 8.0);
+        c.border(m.progress, pal.border, 1.0, 8.0);
         c.label(
             "No automatic installer for this device — use Go to Release to download manually.",
             Rect::new(m.progress.x + 12.0, m.progress.y, m.progress.w - 24.0, m.progress.h),
             10.2,
-            TEXT2,
+            pal.text2,
             false,
             true,
         );
@@ -3289,28 +3258,28 @@ pub fn update_modal(
                 } else {
                     format!("Downloading {} · {dl_mb:.1} MB", info.installer_name)
                 };
-                c.label(&txt, Rect::new(m.progress.x, m.progress.y - 2.0, m.progress.w, 16.0), 10.2, TEXT, false, false);
+                c.label(&txt, Rect::new(m.progress.x, m.progress.y - 2.0, m.progress.w, 16.0), 10.2, pal.text, false, false);
                 let bar = Rect::new(m.progress.x, m.progress.y + 16.0, m.progress.w, 6.0);
-                c.fill_rgba(bar, WHITE, 0.10, 3.0);
+                c.fill(bar, pal.raised, 3.0);
                 if frac > 0.0 {
-                    c.fill(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), WHITE, 3.0);
+                    c.fill(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), pal.text, 3.0);
                 }
             }
             UpdateInstallState::Verifying => {
-                c.label("Verifying SHA-256 checksum...", m.progress, 10.5, TEXT, false, false);
+                c.label("Verifying SHA-256 checksum...", m.progress, 10.5, pal.text, false, false);
             }
             UpdateInstallState::Launching => {
-                c.label("Starting verified installer with saved preferences...", m.progress, 10.5, WHITE, true, false);
+                c.label("Starting verified installer with saved preferences...", m.progress, 10.5, pal.selected_text, true, false);
             }
             UpdateInstallState::Error(msg) => {
-                c.fill_rgba(m.progress, WHITE, 0.06, 8.0);
-                c.border_rgba(m.progress, WHITE, 0.24, 1.0, 8.0);
-                c.label(msg, Rect::new(m.progress.x + 10.0, m.progress.y, m.progress.w - 20.0, m.progress.h), 10.2, TEXT, false, false);
+                c.fill(m.progress, pal.raised, 8.0);
+                c.border(m.progress, pal.selected_border, 1.0, 8.0);
+                c.label(msg, Rect::new(m.progress.x + 10.0, m.progress.y, m.progress.w - 20.0, m.progress.h), 10.2, pal.text, false, false);
             }
         }
     }
 
-    whisper_divider(c, pad_x, footer_div_y, m.card.right() - 24.0);
+    whisper_divider_pal(c, pad_x, footer_div_y, m.card.right() - 24.0, &pal);
     let hint_w = (m.later.x - pad_x - 10.0).max(0.0);
     if hint_w >= 80.0 {
         let hint_txt = if has_installer {
@@ -3318,13 +3287,13 @@ pub fn update_modal(
         } else {
             "Opens official GitHub Release"
         };
-        c.label_rgba(hint_txt, Rect::new(pad_x, m.later.y, hint_w, m.later.h), 9.8, WHITE, 0.44, false, false);
+        c.label(hint_txt, Rect::new(pad_x, m.later.y, hint_w, m.later.h), 9.8, pal.text2, false, false);
     }
 
     if has_installer {
-        c.fill_rgba(m.later, WHITE, if pressed_hit == 2 { 0.14 } else if hover_hit == 2 { 0.09 } else { 0.04 }, 8.0);
-        c.border_rgba(m.later, WHITE, if hover_hit == 2 { 0.34 } else { 0.14 }, 1.0, 8.0);
-        c.label("Go to Release ↗", m.later, 11.2, TEXT, false, true);
+        c.fill(m.later, if pressed_hit == 2 || hover_hit == 2 { pal.raised } else { pal.panel }, 8.0);
+        c.border(m.later, if hover_hit == 2 { pal.selected_border } else { pal.border }, 1.0, 8.0);
+        c.label("Go to Release ↗", m.later, 11.2, pal.text, false, true);
 
         let dl_label = match install_state {
             UpdateInstallState::Downloading { downloaded, total } if *total > 0 => {
@@ -3337,23 +3306,17 @@ pub fn update_modal(
             UpdateInstallState::Error(_) => "Retry Install".to_string(),
             UpdateInstallState::Idle => "Download & Install".to_string(),
         };
-        if busy {
-            c.fill_rgba(m.download, WHITE, 0.14, 8.0);
-            c.border_rgba(m.download, WHITE, 0.28, 1.0, 8.0);
-            c.label(&dl_label, m.download, 11.2, TEXT, true, true);
-        } else {
-            c.fill_vertical(m.download, 8.0, (if pressed_hit == 1 { WHITE_PRESS } else { WHITE }, 1.0), (if pressed_hit == 1 { WHITE_PRESS } else { WHITE_HI }, 1.0));
-            c.label(&dl_label, m.download, 11.2, INK_DARK, true, true);
-        }
+        draw_selected_state(c, m.download, &pal, 8.0, !busy && (hover_hit == 1 || pressed_hit == 1));
+        c.label(&dl_label, m.download, 11.2, if busy { pal.text2 } else { pal.selected_text }, true, true);
     } else {
-        c.fill_vertical(m.later, 8.0, (if pressed_hit == 2 { WHITE_PRESS } else { WHITE }, 1.0), (if pressed_hit == 2 { WHITE_PRESS } else { WHITE_HI }, 1.0));
-        c.label("Go to Release ↗", m.later, 11.2, INK_DARK, true, true);
+        draw_selected_state(c, m.later, &pal, 8.0, hover_hit == 2 || pressed_hit == 2);
+        c.label("Go to Release ↗", m.later, 11.2, pal.selected_text, true, true);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PALETTE;
+    use super::{DARK_PALETTE, PALETTE, WHITE_PALETTE};
 
     #[test]
     fn palette_forbids_purple_violet_and_yellow() {
@@ -3370,12 +3333,23 @@ mod tests {
 
     #[test]
     fn palette_is_strictly_monochrome() {
+        assert_eq!(DARK_PALETTE.bg, 0x0B0B0B);
+        assert_eq!(DARK_PALETTE.panel, 0x161616);
+        assert_eq!(DARK_PALETTE.raised, 0x242424);
+        assert_eq!(DARK_PALETTE.text, 0xF2F2F2);
+        assert_eq!(DARK_PALETTE.text2, 0x8A8A8A);
+        assert_eq!(WHITE_PALETTE.bg, 0xF4F4F4);
+        assert_eq!(WHITE_PALETTE.panel, 0xE9E9E9);
+        assert_eq!(WHITE_PALETTE.raised, 0xDBDBDB);
+        assert_eq!(WHITE_PALETTE.text, 0x0D0D0D);
+        assert_eq!(WHITE_PALETTE.text2, 0x757575);
+        assert_eq!(DARK_PALETTE.selected_fill, 0x242424);
         for &(name, color) in PALETTE {
             let r = (color >> 16) & 0xFF;
             let g = (color >> 8) & 0xFF;
             let b = color & 0xFF;
             let spread = r.max(g).max(b) - r.min(g).min(b);
-            assert!(spread <= 4, "{name} (0x{color:06X}) is not neutral dark minimalist");
+            assert_eq!(spread, 0, "{name} (0x{color:06X}) must have zero color accent");
         }
     }
 
@@ -3530,5 +3504,54 @@ mod tests {
         let mut no_footer = base;
         no_footer.sm_hide_footer = true;
         assert_ne!(h_base, hash_desktop_preview(&no_footer), "sm_hide_footer had no visual effect");
+    }
+
+    #[test]
+    fn dark_and_white_themes_render_distinct_monochrome_chrome() {
+        let dark = super::ui_palette(true);
+        let white = super::ui_palette(false);
+        assert_ne!(dark.bg, white.bg);
+        assert_eq!(dark.bg ^ 0x00FF_FFFF, white.bg);
+        assert_eq!(dark.panel ^ 0x00FF_FFFF, white.panel);
+        assert_eq!(dark.raised ^ 0x00FF_FFFF, white.raised);
+        assert_eq!(dark.text ^ 0x00FF_FFFF, white.text);
+        assert_eq!(dark.text2 ^ 0x00FF_FFFF, white.text2);
+        assert_eq!(dark.selected_fill ^ 0x00FF_FFFF, white.selected_fill);
+
+        let render_sample = |dark_theme: bool| {
+            let mut dib = krack_win::widget_render::WidgetDib::new(640, 380).expect("dib");
+            let mut canvas = crate::canvas::Canvas::new();
+            let bounds = windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 640,
+                bottom: 380,
+            };
+            assert!(canvas.begin(dib.dc, bounds, 96));
+            let s = crate::layout::layout(1100.0, 660.0, crate::layout::PAGE_PREFERENCES, crate::layout::PREFS_TAB_GENERAL);
+            let mut v = super::View::default();
+            v.page = crate::layout::PAGE_PREFERENCES;
+            v.prefs_tab = crate::layout::PREFS_TAB_GENERAL;
+            v.dark_theme = dark_theme;
+            super::shell(&mut canvas, &s, &v);
+            let btn = super::Component {
+                id: crate::layout::BTN_PREF_THEME_DARK,
+                label: if dark_theme { "Dark" } else { "White" }.into(),
+                enabled: true,
+                selected: true,
+                dark: dark_theme,
+                ..Default::default()
+            };
+            super::button(&mut canvas, crate::layout::Rect::new(200.0, 120.0, 120.0, 30.0), &btn);
+            assert!(canvas.end());
+            let bytes = dib.bytes_mut();
+            let mut h = 0xcbf29ce484222325u64;
+            for &b in bytes.iter().step_by(11) {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        };
+        assert_ne!(render_sample(true), render_sample(false));
     }
 }

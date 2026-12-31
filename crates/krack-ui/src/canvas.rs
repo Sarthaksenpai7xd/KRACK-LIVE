@@ -571,57 +571,6 @@ impl Canvas {
         }
     }
 
-    pub fn border_sunlit(
-        &mut self,
-        rect: Rect,
-        radius: f32,
-        width: f32,
-        top_left: (u32, f32),
-        mid: (u32, f32),
-        bottom_right: (u32, f32),
-    ) {
-        let Some(collection) = self.cached_stops(top_left, mid, Some(bottom_right)) else {
-            self.border(rect, mid.0, width, radius);
-            return;
-        };
-        let Some(target) = &self.active_rt else {
-            return;
-        };
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 {
-                X: rect.x,
-                Y: rect.y,
-            },
-            endPoint: Vector2 {
-                X: rect.right(),
-                Y: rect.bottom(),
-            },
-        };
-        let Ok(brush) = (unsafe { target.CreateLinearGradientBrush(&props, None, &collection) })
-        else {
-            self.border(rect, mid.0, width, radius);
-            return;
-        };
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: rect.x + 0.5,
-                top: rect.y + 0.5,
-                right: rect.right() - 0.5,
-                bottom: rect.bottom() - 0.5,
-            },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        unsafe {
-            target.DrawRoundedRectangle(
-                &rounded,
-                &brush,
-                width,
-                None::<&windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle>,
-            );
-        }
-    }
-
     /// Centered horizontal specular catchlight along the top rim (`0 -> alpha -> 0`).
     pub fn catchlight_bar(&mut self, rect: Rect, inset_frac: f32, alpha: f32) {
         let inset = (rect.w * inset_frac.clamp(0.02, 0.42)).max(6.0);
