@@ -834,6 +834,7 @@ internal sealed class SetupWizard : Form
     private ModernCheckBox _chkStartMenu;
     private ModernCheckBox _chkDesktop;
     private ModernCheckBox _chkStartup;
+    private ModernCheckBox _chkCleanInstall;
 
     // Page 2
     private Label _progressStageLabel;
@@ -938,7 +939,7 @@ internal sealed class SetupWizard : Form
         BackColor = SetupTheme.Bg;
         ForeColor = SetupTheme.Text;
         Font = new Font("Segoe UI", 9.5f);
-        ClientSize = new Size(S(780), S(520));
+        ClientSize = new Size(S(780), S(556));
         Icon bigIcon = SetupTheme.LoadEmbeddedIcon(0);
         Icon smallIcon = SetupTheme.LoadEmbeddedIcon(-1);
         if (bigIcon != null) Icon = bigIcon;
@@ -1217,8 +1218,9 @@ internal sealed class SetupWizard : Form
         destCard.Controls.AddRange(new Control[] { destHeader, resetLink, _pathBox, browseBtn, _spaceInfoLabel, _pathErrorBanner });
 
         // Options card
+        bool showCleanInstall = !_autoUpdate && (!string.IsNullOrEmpty(_priorInstallPath) || HasUserStore());
         var optsCard = new RoundedCard(SetupTheme.Surface, SetupTheme.BorderSoft, _scale);
-        optsCard.SetBounds(pad, S(248), innerW, S(182));
+        optsCard.SetBounds(pad, S(246), innerW, showCleanInstall ? S(226) : S(182));
 
         var optsHeader = MakeLabel();
         optsHeader.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
@@ -1231,13 +1233,20 @@ internal sealed class SetupWizard : Form
         bool fresh = string.IsNullOrEmpty(_priorInstallPath) && !HasUserStore() && !_hasPriorPrefs;
         bool startupInitial = fresh || _prefStartup;
         _chkStartup = new ModernCheckBox("Start KRACK runtime on logon", "Runs lightweight background engine automatically (recommended)", startupInitial, _scale);
+        _chkCleanInstall = new ModernCheckBox(
+            "Clean install (reset settings and app data)",
+            "Restores desktop first and resets configs/caches (keeps Library wallpapers)",
+            false,
+            _scale);
 
         int chkH = S(44);
         _chkStartMenu.SetBounds(S(8), S(38), innerW - S(16), chkH);
         _chkDesktop.SetBounds(S(8), S(38) + chkH, innerW - S(16), chkH);
         _chkStartup.SetBounds(S(8), S(38) + chkH * 2, innerW - S(16), chkH);
+        _chkCleanInstall.SetBounds(S(8), S(38) + chkH * 3, innerW - S(16), chkH);
+        _chkCleanInstall.Visible = showCleanInstall;
 
-        optsCard.Controls.AddRange(new Control[] { optsHeader, _chkStartMenu, _chkDesktop, _chkStartup });
+        optsCard.Controls.AddRange(new Control[] { optsHeader, _chkStartMenu, _chkDesktop, _chkStartup, _chkCleanInstall });
         p.Controls.AddRange(new Control[] { title, sub, destCard, optsCard });
         ValidateDestination();
     }
@@ -1569,11 +1578,12 @@ internal sealed class SetupWizard : Form
         bool desktop = _chkDesktop.Checked;
         bool startMenu = _chkStartMenu.Checked;
         bool startup = _chkStartup.Checked;
+        bool cleanInstall = !_autoUpdate && _chkCleanInstall != null && _chkCleanInstall.Visible && _chkCleanInstall.Checked;
         bool launchAfter = _chkLaunch != null ? _chkLaunch.Checked : _prefLaunch;
 
         try {
             await Task.Run(delegate {
-                InstallNative(dest, desktop, startMenu, startup, launchAfter);
+                InstallNative(dest, desktop, startMenu, startup, launchAfter, cleanInstall);
             });
 
             _progressAnimTimer.Stop();
@@ -1599,7 +1609,7 @@ internal sealed class SetupWizard : Form
         }
     }
 
-    private void InstallNative(string dest, bool desktopShortcut, bool startMenuShortcut, bool startupRequested, bool launchAfterInstall)
+    private void InstallNative(string dest, bool desktopShortcut, bool startMenuShortcut, bool startupRequested, bool launchAfterInstall, bool cleanInstall)
     {
         _startupWarning = "";
         SetStage(0.22, "1/4 · Verifying environment and embedded package checksums...");
@@ -1648,6 +1658,13 @@ internal sealed class SetupWizard : Form
                 }
 
                 StopRunningRuntime(destFull);
+
+                if (cleanInstall) {
+                    VerifyStaticRestoreEmpty(storeDir);
+                    ClearAppDataForCleanInstall(storeDir);
+                    emptyStore = true;
+                    wasActive = false;
+                }
 
                 SetStage(0.72, "3/4 · Extracting verified files, shortcuts & registry metadata...");
                 Directory.CreateDirectory(destFull);
@@ -2170,11 +2187,47 @@ internal sealed class SetupWizard : Form
         return "";
     }
 
+    static void VerifyStaticRestoreEmpty(string storeDir)
+    {
+        string journal = Path.Combine(storeDir, "static-restore.json");
+        if (!File.Exists(journal)) return;
+        try {
+            object parsed = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(journal));
+            var arr = parsed as object[];
+            if (arr != null && arr.Length > 0) {
+                throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+            }
+            var dict = parsed as Dictionary<string, object>;
+            if (dict != null && dict.Count > 0) {
+                throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+            }
+        } catch (InvalidOperationException) {
+            throw;
+        } catch { }
+    }
+
+    static void ClearAppDataForCleanInstall(string storeDir)
+    {
+        if (!Directory.Exists(storeDir)) return;
+        foreach (string file in Directory.GetFiles(storeDir)) {
+            try { File.Delete(file); } catch { }
+        }
+        foreach (string dir in Directory.GetDirectories(storeDir)) {
+            string name = Path.GetFileName(dir);
+            if (string.Equals(name, "Library", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "posters", StringComparison.OrdinalIgnoreCase)) {
+                continue;
+            }
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     static bool HasUserStore()
     {
         try {
             string store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KRACK");
-            return File.Exists(Path.Combine(store, "config.json")) || File.Exists(Path.Combine(store, "selection.json"));
+            if (!Directory.Exists(store)) return false;
+            return Directory.GetFileSystemEntries(store).Length > 0;
         } catch { return false; }
     }
 
