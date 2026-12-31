@@ -145,6 +145,9 @@ pub enum WidgetAction {
     PingRefresh,
     ProcToggleSort,
     GithubRefresh,
+    ScaleSave,
+    ScaleLock,
+    ScaleCancel,
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +194,7 @@ pub struct WidgetRenderData<'a> {
     pub processes: &'a [ProcessEntry],
     pub github_cells: &'a [u8],
     pub cpu_cores: &'a [f32],
+    pub scale_hud_pct: Option<u16>,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -1200,8 +1204,8 @@ fn draw_surface(
         }
     }
 
-    if !data.effective_locked && (data.is_hovered || data.is_dragging) {
-        let a = if data.is_dragging { 0.72 } else { 0.38 };
+    if !data.effective_locked && (data.is_hovered || data.is_dragging || data.scale_hud_pct.is_some()) {
+        let a = if data.is_dragging { 0.72 } else if data.scale_hud_pct.is_some() { 0.44 } else { 0.38 };
         c.stroke_rr(1.0, 1.0, w - 2.0, h - 2.0, rad, 0xFFFFFF, a, 1.2);
         let cx = w * 0.5;
         for dx in [-5.0f32, 0.0, 5.0] {
@@ -1387,7 +1391,69 @@ pub fn render_widget(
         _ => {}
     }
 
+    if let Some(scale_pct) = data.scale_hud_pct {
+        draw_scale_hud(c, w, scale_pct, data.hover_pt, &mut hits);
+    }
+
     hits
+}
+
+fn draw_scale_hud(
+    c: &mut PremulWidgetCanvas,
+    w: f32,
+    scale_pct: u16,
+    hover_pt: Option<(f32, f32)>,
+    hits: &mut Vec<HitZone>,
+) {
+    let hud_w = 160.0_f32.min((w - 12.0).max(124.0));
+    let hud_h = 22.0;
+    let hx = ((w - hud_w) * 0.5).max(4.0);
+    let hy = 6.0;
+    c.fill_rr(hx, hy, hud_w, hud_h, 11.0, 0x0B0B0D, 0.94);
+    c.stroke_rr(hx, hy, hud_w, hud_h, 11.0, 0xFFFFFF, 0.34, 1.0);
+
+    c.draw_text(
+        &format!("{scale_pct}%"),
+        hx + 6.0,
+        hy,
+        38.0,
+        hud_h,
+        FontFamilyKind::Mono,
+        8.5,
+        3,
+        AlignKind::Center,
+        0xF2F2F2,
+        0.98,
+        false,
+    );
+
+    let btn_y = hy + 3.0;
+    let btn_h = hud_h - 6.0;
+    let buttons = [
+        (hx + hud_w - 112.0, 38.0, "Save", WidgetAction::ScaleSave),
+        (hx + hud_w - 70.0, 38.0, "Lock", WidgetAction::ScaleLock),
+        (hx + hud_w - 28.0, 22.0, "×", WidgetAction::ScaleCancel),
+    ];
+    for (bx, bw, label, act) in buttons {
+        let hov = pt_in_rect(hover_pt, bx, btn_y, bw, btn_h);
+        c.fill_rr(bx, btn_y, bw, btn_h, 6.0, 0xFFFFFF, if hov { 0.24 } else { 0.11 });
+        c.stroke_rr(bx, btn_y, bw, btn_h, 6.0, 0xFFFFFF, if hov { 0.48 } else { 0.18 }, 0.8);
+        c.draw_text(
+            label,
+            bx,
+            btn_y,
+            bw,
+            btn_h,
+            FontFamilyKind::Ui,
+            8.5,
+            2,
+            AlignKind::Center,
+            0xF2F2F2,
+            if hov { 1.0 } else { 0.90 },
+            false,
+        );
+        hits.push(HitZone::new(bx, btn_y, bw, btn_h, act));
+    }
 }
 
 fn has_electroharmonix(dwrite: Option<&IDWriteFactory>) -> bool {
@@ -2535,6 +2601,7 @@ mod tests {
             processes: &[],
             github_cells: &gh,
             cpu_cores: &cores,
+            scale_hud_pct: None,
         };
 
         let entry = krack_core::widgets::find_catalog("stats_bars").expect("stats_bars");

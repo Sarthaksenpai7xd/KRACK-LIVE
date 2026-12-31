@@ -211,6 +211,17 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
     },
 ];
 
+/// Steps a widget's desktop scale percentage (`70..=180`) in response to a mouse wheel notch.
+pub fn step_widget_scale_pct(current_pct: u16, wheel_delta: i32, fine: bool) -> u16 {
+    let cur = current_pct.clamp(70, 180);
+    if wheel_delta == 0 {
+        return cur;
+    }
+    let dir = if wheel_delta > 0 { 1i32 } else { -1i32 };
+    let step = if fine { 2i32 } else { 5i32 };
+    (i32::from(cur) + dir * step).clamp(70, 180) as u16
+}
+
 /// Maps historical or hyphenated widget slugs to their current canonical slug.
 pub fn canonical_widget_slug(raw: &str) -> &str {
     let trimmed = raw.trim().trim_start_matches('#');
@@ -2286,5 +2297,9 @@ mod tests {
         );
         let round = WidgetInstance::parse(&inst.json()).unwrap();
         assert_eq!(round, inst);
+        assert_eq!(step_widget_scale_pct(100, 120, false), 105);
+        assert_eq!(step_widget_scale_pct(100, -120, true), 98);
+        assert_eq!(step_widget_scale_pct(180, 120, false), 180);
+        assert_eq!(step_widget_scale_pct(70, -120, false), 70);
     }
 }

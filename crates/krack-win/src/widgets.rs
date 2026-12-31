@@ -23,8 +23,8 @@ use crate::widget_render::{
 };
 use krack_core::telemetry::TelemetrySample;
 use krack_core::widgets::{
-    compute_widget_auto_snap, find_catalog, SnapGuideLine, SnapRect, WidgetInstance,
-    WidgetsSettings, WIDGET_CATALOG,
+    compute_widget_auto_snap, find_catalog, step_widget_scale_pct, SnapGuideLine, SnapRect,
+    WidgetInstance, WidgetsSettings, WIDGET_CATALOG,
 };
 use krack_core::{Json, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -61,6 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_MOUSEWHEEL: u32 = 0x020A;
 const WIDGET_WINDOW_CLASS: &str = "KRACKDesktopWidget";
 const SNAP_GUIDE_CLASS: &str = "KRACKWidgetSnapGuide";
 const BASE_EX_STYLE: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
@@ -279,6 +280,7 @@ enum WidgetWinInput {
     MouseLeave { uid: String },
     LeftDown { uid: String, x_px: i32, y_px: i32 },
     LeftUp { uid: String, x_px: i32, y_px: i32 },
+    MouseWheel { uid: String, delta: i32, fine: bool },
     CaptureChanged { uid: String },
 }
 
@@ -292,6 +294,7 @@ struct WindowAtomPayload {
     uid: String,
     locked: AtomicBool,
     interactive: AtomicBool,
+    hud_active: AtomicBool,
     dragging_now: AtomicBool,
     last_move_packed: AtomicU64,
     sink: Arc<Mutex<SharedEventSink>>,
@@ -309,6 +312,9 @@ struct WidgetWindow {
     last_dib_size: (i32, i32),
     current_dpi: u32,
     current_scale_pct: u16,
+    saved_scale_seen: u16,
+    preview_scale_pct: Option<u16>,
+    scale_hud_active: bool,
 
     hover_pt: Option<(f32, f32)>,
     hovered: bool,
@@ -369,6 +375,8 @@ pub struct DesktopWidgetsController {
 
     pending_positions: HashMap<String, (i32, i32)>,
     pending_params: HashMap<String, String>,
+    pending_scales: HashMap<String, u16>,
+    pending_locks: HashMap<String, bool>,
     last_enabled: bool,
     wallpaper_is_light: bool,
     visible_count: u32,
@@ -420,6 +428,8 @@ impl DesktopWidgetsController {
             drives_at: None,
             pending_positions: HashMap::new(),
             pending_params: HashMap::new(),
+            pending_scales: HashMap::new(),
+            pending_locks: HashMap::new(),
             last_enabled: false,
             wallpaper_is_light: false,
             visible_count: 0,
@@ -453,7 +463,11 @@ impl DesktopWidgetsController {
     }
 
     pub fn take_updates(&mut self, settings: &mut WidgetsSettings) -> bool {
-        if self.pending_positions.is_empty() && self.pending_params.is_empty() {
+        if self.pending_positions.is_empty()
+            && self.pending_params.is_empty()
+            && self.pending_scales.is_empty()
+            && self.pending_locks.is_empty()
+        {
             return false;
         }
         let mut changed = false;
@@ -471,9 +485,24 @@ impl DesktopWidgetsController {
                     changed = true;
                 }
             }
+            if let Some(&ns) = self.pending_scales.get(&w.uid) {
+                let clamped = ns.clamp(70, 180);
+                if w.scale_pct != clamped {
+                    w.scale_pct = clamped;
+                    changed = true;
+                }
+            }
+            if let Some(&locked) = self.pending_locks.get(&w.uid) {
+                if w.locked != locked {
+                    w.locked = locked;
+                    changed = true;
+                }
+            }
         }
         self.pending_positions.clear();
         self.pending_params.clear();
+        self.pending_scales.clear();
+        self.pending_locks.clear();
         changed
     }
 
@@ -771,6 +800,29 @@ impl DesktopWidgetsController {
                 continue;
             };
 
+            if effective_locked {
+                win.scale_hud_active = false;
+                win.preview_scale_pct = None;
+            } else if win.saved_scale_seen != eff_inst.scale_pct {
+                win.saved_scale_seen = eff_inst.scale_pct;
+                win.scale_hud_active = false;
+                win.preview_scale_pct = None;
+            }
+            let effective_scale_pct = self
+                .pending_scales
+                .get(&eff_inst.uid)
+                .copied()
+                .or(win.preview_scale_pct)
+                .unwrap_or(eff_inst.scale_pct)
+                .clamp(70, 180);
+            let mut eff_inst = eff_inst;
+            eff_inst.scale_pct = effective_scale_pct;
+            let hud_pct = if win.scale_hud_active && !effective_locked {
+                Some(effective_scale_pct)
+            } else {
+                None
+            };
+
             // Update atomic flags used inside wndproc
             if !win.payload.is_null() {
                 unsafe {
@@ -778,6 +830,9 @@ impl DesktopWidgetsController {
                     (*win.payload)
                         .interactive
                         .store(entry.interactive, Ordering::Release);
+                    (*win.payload)
+                        .hud_active
+                        .store(hud_pct.is_some(), Ordering::Release);
                 }
             }
             apply_window_ex_style(win.hwnd, effective_locked && !entry.interactive);
@@ -809,6 +864,7 @@ impl DesktopWidgetsController {
                 processes: &self.v4_proc_mon.entries,
                 github_cells: &github_cells,
                 cpu_cores: &self.v4_cpu_cores.cores_pct,
+                scale_hud_pct: hud_pct,
             };
 
             let dpi = dpi_for_window(win.hwnd);
@@ -1033,6 +1089,9 @@ impl DesktopWidgetsController {
                 WidgetWinInput::LeftUp { uid, x_px, y_px } => {
                     self.handle_left_up(settings, &uid, x_px, y_px);
                 }
+                WidgetWinInput::MouseWheel { uid, delta, fine } => {
+                    self.handle_mouse_wheel(settings, &uid, delta, fine);
+                }
                 WidgetWinInput::CaptureChanged { uid } => {
                     if let Some(win) = self.windows.get_mut(&uid) {
                         win.drag_start = None;
@@ -1232,6 +1291,28 @@ impl DesktopWidgetsController {
         }
     }
 
+    fn handle_mouse_wheel(&mut self, settings: &WidgetsSettings, uid: &str, delta: i32, fine: bool) {
+        let Some(inst) = settings.widgets.iter().find(|w| w.uid == uid) else {
+            return;
+        };
+        if settings.global_locked || inst.locked {
+            return;
+        }
+        let Some(win) = self.windows.get_mut(uid) else {
+            return;
+        };
+        let cur = win.preview_scale_pct.unwrap_or(inst.scale_pct);
+        let next = step_widget_scale_pct(cur, delta, fine);
+        win.preview_scale_pct = Some(next);
+        win.scale_hud_active = true;
+        win.hovered = true;
+        if !win.payload.is_null() {
+            unsafe {
+                (*win.payload).hud_active.store(true, Ordering::Release);
+            }
+        }
+    }
+
     fn execute_action(&mut self, settings: &WidgetsSettings, uid: &str, act: WidgetAction) {
         match act {
             WidgetAction::SparklineCycle => {
@@ -1270,6 +1351,48 @@ impl DesktopWidgetsController {
             }
             WidgetAction::GithubRefresh => {
                 self.v4_ext_net.force_refresh_github();
+            }
+            WidgetAction::ScaleSave => {
+                if let Some(win) = self.windows.get_mut(uid) {
+                    if let Some(pct) = win.preview_scale_pct.take() {
+                        self.pending_scales.insert(uid.to_string(), pct);
+                    }
+                    win.scale_hud_active = false;
+                    win.hover_pt = None;
+                    if !win.payload.is_null() {
+                        unsafe {
+                            (*win.payload).hud_active.store(false, Ordering::Release);
+                        }
+                    }
+                }
+            }
+            WidgetAction::ScaleLock => {
+                if let Some(win) = self.windows.get_mut(uid) {
+                    if let Some(pct) = win.preview_scale_pct.take() {
+                        self.pending_scales.insert(uid.to_string(), pct);
+                    }
+                    self.pending_locks.insert(uid.to_string(), true);
+                    win.scale_hud_active = false;
+                    win.hovered = false;
+                    win.hover_pt = None;
+                    if !win.payload.is_null() {
+                        unsafe {
+                            (*win.payload).hud_active.store(false, Ordering::Release);
+                        }
+                    }
+                }
+            }
+            WidgetAction::ScaleCancel => {
+                if let Some(win) = self.windows.get_mut(uid) {
+                    win.preview_scale_pct = None;
+                    win.scale_hud_active = false;
+                    win.hover_pt = None;
+                    if !win.payload.is_null() {
+                        unsafe {
+                            (*win.payload).hud_active.store(false, Ordering::Release);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1369,6 +1492,7 @@ impl DesktopWidgetsController {
                 processes: &sample_procs,
                 github_cells: &sample_gh,
                 cpu_cores: &sample_cores,
+                scale_hud_pct: None,
             };
             let (bw, bh) = base_widget_dimensions(&inst, &rdata);
             let pw = (bw * scale).round() as i32;
@@ -1524,6 +1648,7 @@ pub fn render_widget_preview_still(
         processes: &sample_procs,
         github_cells: &sample_gh,
         cpu_cores: &sample_cores,
+        scale_hud_pct: None,
     };
 
     let (bw, bh) = base_widget_dimensions(&inst, &rdata);
@@ -1646,9 +1771,11 @@ fn compute_widget_sig(
     h_px.hash(&mut h);
     dpi.hash(&mut h);
     data.light_theme.hash(&mut h);
+    data.wallpaper_is_light.hash(&mut h);
     data.effective_locked.hash(&mut h);
     data.is_dragging.hash(&mut h);
-    if interactive {
+    data.scale_hud_pct.hash(&mut h);
+    if interactive || data.scale_hud_pct.is_some() {
         data.is_hovered.hash(&mut h);
         if data.is_hovered {
             if let Some((hx, hy)) = data.hover_pt {
@@ -1951,6 +2078,7 @@ fn create_widget_window(
         uid: uid.to_string(),
         locked: AtomicBool::new(locked),
         interactive: AtomicBool::new(interactive),
+        hud_active: AtomicBool::new(false),
         dragging_now: AtomicBool::new(false),
         last_move_packed: AtomicU64::new(u64::MAX),
         sink: sink.clone(),
@@ -1994,6 +2122,9 @@ fn create_widget_window(
         last_dib_size: (0, 0),
         current_dpi: dpi_for_window(hwnd),
         current_scale_pct: 100,
+        saved_scale_seen: 100,
+        preview_scale_pct: None,
+        scale_hud_active: false,
         hover_pt: None,
         hovered: false,
         drag_start: None,
@@ -2072,7 +2203,10 @@ unsafe extern "system" fn widget_wndproc(
             if !is_down && payload.last_move_packed.swap(packed, Ordering::AcqRel) == packed {
                 return LRESULT(0);
             }
-            if !is_down && !payload.interactive.load(Ordering::Acquire) {
+            if !is_down
+                && !payload.interactive.load(Ordering::Acquire)
+                && !payload.hud_active.load(Ordering::Acquire)
+            {
                 return LRESULT(0);
             }
             let mut tme = TRACKMOUSEEVENT {
@@ -2094,7 +2228,9 @@ unsafe extern "system" fn widget_wndproc(
         }
         WM_MOUSELEAVE => {
             payload.last_move_packed.store(u64::MAX, Ordering::Release);
-            if !payload.interactive.load(Ordering::Acquire) {
+            if !payload.interactive.load(Ordering::Acquire)
+                && !payload.hud_active.load(Ordering::Acquire)
+            {
                 return LRESULT(0);
             }
             push_widget_event(
@@ -2134,6 +2270,25 @@ unsafe extern "system" fn widget_wndproc(
                     y_px,
                 },
             );
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if payload.locked.load(Ordering::Acquire) {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            let wheel_delta = ((w.0 >> 16) as u16) as i16;
+            let mod_keys = (w.0 & 0xFFFF) as u16;
+            let fine = (mod_keys & 0x0004) != 0;
+            if wheel_delta != 0 {
+                push_widget_event(
+                    payload,
+                    WidgetWinInput::MouseWheel {
+                        uid: payload.uid.clone(),
+                        delta: i32::from(wheel_delta),
+                        fine,
+                    },
+                );
+            }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
@@ -2256,6 +2411,7 @@ mod tests {
                         processes: &[],
                         github_cells: &[],
                         cpu_cores: &[],
+                        scale_hud_pct: None,
                     };
                     assert!(canvas.begin(&dib, 1.0));
                     let _ = render_widget(&mut canvas, &inst, bw, bh, &rdata);
@@ -2306,5 +2462,104 @@ mod tests {
         let (after_empty, top_empty) = resolve_desktop_z_order(&[wall_worker]);
         assert_eq!(after_empty, None);
         assert_eq!(top_empty, Some(30));
+    }
+
+    #[test]
+    fn desktop_mouse_wheel_scales_widget_and_saves_or_locks_on_the_spot() {
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+        };
+        let mut settings = WidgetsSettings::default_centered(1920);
+        let uid = settings.widgets[0].uid.clone();
+        settings.widgets[0].scale_pct = 120;
+        let mut ctrl = DesktopWidgetsController::new();
+        let entry = find_catalog(&settings.widgets[0].kind).unwrap();
+        let dummy = WidgetWindow {
+            hwnd: HWND::default(),
+            payload: std::ptr::null_mut(),
+            dib: None,
+            hits: Vec::new(),
+            last_sig: 0,
+            last_render_at: None,
+            visible: true,
+            last_px_rect: (0, 0, 100, 100),
+            last_dib_size: (0, 0),
+            current_dpi: 96,
+            current_scale_pct: 120,
+            saved_scale_seen: 120,
+            preview_scale_pct: None,
+            scale_hud_active: false,
+            hover_pt: None,
+            hovered: false,
+            drag_start: None,
+        };
+        ctrl.windows.insert(uid.clone(), dummy);
+
+        ctrl.handle_mouse_wheel(&settings, &uid, 120, false);
+        ctrl.handle_mouse_wheel(&settings, &uid, 120, false);
+        let preview = ctrl.windows.get(&uid).unwrap();
+        assert_eq!(preview.preview_scale_pct, Some(130));
+        assert!(preview.scale_hud_active);
+        assert_eq!(settings.widgets[0].scale_pct, 120);
+
+        let mut canvas = PremulWidgetCanvas::new();
+        let sample = TelemetrySample::default();
+        let spark = SparklineHistory::default();
+        let hw = HardwareSpecs::default();
+        let net = crate::telemetry::NetAdapterInfo::default();
+        let rdata = WidgetRenderData {
+            year: 2026,
+            month: 12,
+            day: 30,
+            dow: 3,
+            hour24: 15,
+            minute: 26,
+            second: 0,
+            sample: &sample,
+            sparkline: &spark,
+            hw_specs: &hw,
+            uptime_secs: 600,
+            net_info: &net,
+            ping_ms: None,
+            drives: &[],
+            light_theme: false,
+            wallpaper_is_light: false,
+            is_hovered: true,
+            is_dragging: false,
+            effective_locked: false,
+            hover_pt: None,
+            processes: &[],
+            github_cells: &[],
+            cpu_cores: &[],
+            scale_hud_pct: Some(130),
+        };
+        let (bw, bh) = (f32::from(entry.default_w), f32::from(entry.default_h));
+        let dib = WidgetDib::new(bw as i32, bh as i32).unwrap();
+        assert!(canvas.begin(&dib, 1.0));
+        let hits = render_widget(&mut canvas, &settings.widgets[0], bw, bh, &rdata);
+        canvas.end();
+        assert!(hits.iter().any(|h| h.action == WidgetAction::ScaleSave));
+        assert!(hits.iter().any(|h| h.action == WidgetAction::ScaleLock));
+        assert!(hits.iter().any(|h| h.action == WidgetAction::ScaleCancel));
+
+        ctrl.execute_action(&settings, &uid, WidgetAction::ScaleCancel);
+        assert_eq!(ctrl.windows.get(&uid).unwrap().preview_scale_pct, None);
+        assert!(!ctrl.take_updates(&mut settings));
+
+        ctrl.handle_mouse_wheel(&settings, &uid, 120, false);
+        ctrl.execute_action(&settings, &uid, WidgetAction::ScaleSave);
+        assert!(ctrl.take_updates(&mut settings));
+        assert_eq!(settings.widgets[0].scale_pct, 125);
+        assert!(!settings.widgets[0].locked);
+
+        ctrl.handle_mouse_wheel(&settings, &uid, 120, false);
+        ctrl.execute_action(&settings, &uid, WidgetAction::ScaleLock);
+        assert!(ctrl.take_updates(&mut settings));
+        assert_eq!(settings.widgets[0].scale_pct, 130);
+        assert!(settings.widgets[0].locked);
+        let _ = ctrl.windows.remove(&uid);
     }
 }
