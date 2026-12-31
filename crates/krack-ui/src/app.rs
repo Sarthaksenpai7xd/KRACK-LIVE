@@ -75,7 +75,7 @@ use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, 
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint, FillRect,
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SelectObject,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SelectObject, UpdateWindow,
     BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBRUSH, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     PAINTSTRUCT,
 };
@@ -119,6 +119,40 @@ const UPDATE_DL_DONE_MSG: u32 = WM_APP + 48;
 type WebModalPreviewResult = (u64, String, String, String, Option<Arc<Still>>);
 const TIMER_UPDATE_GLOW: usize = 4;
 const TIMER_DESKTOP_DEBOUNCE: usize = 5;
+const TIMER_ANIM: usize = 6;
+
+fn page_to_rail_slot(page: i32) -> f32 {
+    match page {
+        PAGE_DESKTOP => 1.0,
+        layout::PAGE_WIDGETS => 2.0,
+        PAGE_PREFERENCES => 3.0,
+        _ => 0.0,
+    }
+}
+
+fn desktop_tab_to_slot(tab: i32) -> f32 {
+    match tab {
+        DESKTOP_TAB_START_MENU => 1.0,
+        DESKTOP_TAB_SHELL_PANELS => 2.0,
+        DESKTOP_TAB_EXPLORER => 3.0,
+        DESKTOP_TAB_TOP_BAR | DESKTOP_TAB_TOP_BAR_BEHAVIOR => 4.0,
+        _ => 0.0,
+    }
+}
+
+fn prefs_tab_to_slot(tab: i32) -> f32 {
+    if tab == PREFS_TAB_AUTOMATION { 1.0 } else { 0.0 }
+}
+
+fn step_slide_slot(current: f32, target: f32, dt_secs: f32) -> f32 {
+    let diff = target - current;
+    if diff.abs() <= 0.004 {
+        target
+    } else {
+        let alpha = 1.0 - (-24.0 * dt_secs.clamp(0.001, 0.05)).exp();
+        current + diff * alpha
+    }
+}
 
 const LIB_ROTATE_ID: &str = "library-auto-rotate";
 const LIB_ROTATE_INTERVALS: &[(u32, &str)] = &[
@@ -557,6 +591,11 @@ struct App {
     fit: String,
     rotation: u16,
     dark_theme: bool,
+    anim_nav_slot: f32,
+    anim_desktop_slot: f32,
+    anim_prefs_slot: f32,
+    anim_inspector_slot: f32,
+    anim_last_step: Option<Instant>,
     monitor_mode: String,
     startup_enabled: bool,
     selection_error: String,
@@ -958,6 +997,11 @@ impl App {
             fit: "fill".into(),
             rotation: 0,
             dark_theme: true,
+            anim_nav_slot: 0.0,
+            anim_desktop_slot: 0.0,
+            anim_prefs_slot: 0.0,
+            anim_inspector_slot: 0.0,
+            anim_last_step: None,
             monitor_mode: "per-monitor".into(),
             startup_enabled: false,
             selection_error: String::new(),
@@ -1962,6 +2006,48 @@ impl App {
         }
     }
 
+    fn repaint_now(&self) {
+        if self.window.0.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.window), None, false);
+            let _ = UpdateWindow(self.window);
+        }
+    }
+
+    fn anim_active(&self) -> bool {
+        (self.anim_nav_slot - page_to_rail_slot(self.page)).abs() > 0.004
+            || (self.anim_desktop_slot - desktop_tab_to_slot(self.desktop_tab)).abs() > 0.004
+            || (self.anim_prefs_slot - prefs_tab_to_slot(self.prefs_tab)).abs() > 0.004
+            || (self.anim_inspector_slot - self.inspector_tab as f32).abs() > 0.004
+    }
+
+    fn step_animations(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self
+            .anim_last_step
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0);
+        self.anim_last_step = Some(now);
+        self.anim_nav_slot = step_slide_slot(self.anim_nav_slot, page_to_rail_slot(self.page), dt);
+        self.anim_desktop_slot = step_slide_slot(
+            self.anim_desktop_slot,
+            desktop_tab_to_slot(self.desktop_tab),
+            dt,
+        );
+        self.anim_prefs_slot =
+            step_slide_slot(self.anim_prefs_slot, prefs_tab_to_slot(self.prefs_tab), dt);
+        self.anim_inspector_slot =
+            step_slide_slot(self.anim_inspector_slot, self.inspector_tab as f32, dt);
+        if !self.anim_active() {
+            self.anim_last_step = None;
+            false
+        } else {
+            true
+        }
+    }
+
     fn place(&mut self) {
         if unsafe { IsIconic(self.window).as_bool() } {
             return;
@@ -2189,7 +2275,24 @@ impl App {
         }
     }
 
-    fn sync_anim_timer(&self) {}
+    fn sync_anim_timer(&mut self) {
+        if self.window.0.is_null() {
+            return;
+        }
+        unsafe {
+            if self.anim_active() && self.window_active && !self.minimized {
+                if self.anim_last_step.is_none() {
+                    self.anim_last_step = Some(Instant::now());
+                }
+                let _ = SetTimer(Some(self.window), TIMER_ANIM, 16, None);
+            } else {
+                let _ = KillTimer(Some(self.window), TIMER_ANIM);
+                if !self.anim_active() {
+                    self.anim_last_step = None;
+                }
+            }
+        }
+    }
 
     fn resolve_original_if_prepared(&mut self) -> bool {
         let Some((orig_idx_opt, orig_path)) =
@@ -4757,6 +4860,10 @@ impl App {
         view.exp_icon_style = self.explorer.icon_style.clone();
         view.exp_compact_tabs = self.explorer.compact_tabs;
         view.dark_theme = self.dark_theme;
+        view.nav_slide_slot = Some(self.anim_nav_slot);
+        view.desktop_tab_slide_slot = Some(self.anim_desktop_slot);
+        view.prefs_tab_slide_slot = Some(self.anim_prefs_slot);
+        view.inspector_tab_slide_slot = Some(self.anim_inspector_slot);
         view.sm_username = std::env::var("USERNAME")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -4827,6 +4934,22 @@ impl App {
             hover: self.hovered == widget.id,
             pressed: self.pressed == widget.id,
             dark: self.dark_theme,
+            skip_selected_bg: matches!(
+                widget.id,
+                TAB_WALLPAPER
+                    | TAB_TOOLS
+                    | TAB_DESKTOP
+                    | TAB_WIDGETS
+                    | BTN_DESKTOP_TAB_TB
+                    | BTN_DESKTOP_TAB_SM
+                    | BTN_DESKTOP_TAB_PANELS
+                    | BTN_DESKTOP_TAB_EXPLORER
+                    | BTN_DESKTOP_TAB_TOP_BAR
+                    | BTN_PREFS_TAB_GENERAL
+                    | BTN_PREFS_TAB_AUTOMATION
+                    | INSPECTOR_PLAYBACK
+                    | INSPECTOR_ADJUST
+            ),
             label: widget.text.clone(),
             value: widget.value,
             low: widget.low,
@@ -5712,9 +5835,13 @@ pub fn run(args: &[String]) -> Result<i32> {
             .and_then(|position| args.get(position + 1))
             .and_then(|raw| {
                 let (w, h) = raw.split_once('x').or_else(|| raw.split_once('X'))?;
-                Some((w.parse::<i32>().ok()?.max(1100), h.parse::<i32>().ok()?.max(660)))
+                Some((w.parse::<i32>().ok()?.max(860), h.parse::<i32>().ok()?.max(580)))
             });
         app.prepare_capture(page, tab, size);
+        app.anim_nav_slot = page_to_rail_slot(app.page);
+        app.anim_desktop_slot = desktop_tab_to_slot(app.desktop_tab);
+        app.anim_prefs_slot = prefs_tab_to_slot(app.prefs_tab);
+        app.anim_inspector_slot = app.inspector_tab as f32;
         let started = Instant::now();
         let mut message = MSG::default();
         while started.elapsed() < Duration::from_millis(3500) {
@@ -5775,8 +5902,8 @@ impl App {
                 let mut bounds = RECT {
                     left: 0,
                     top: 0,
-                    right: self.px(1100),
-                    bottom: self.px(660),
+                    right: self.px(860),
+                    bottom: self.px(580),
                 };
                 let style = unsafe { GetWindowLongPtrW(self.window, GWL_STYLE) } as u32;
                 let ok = adjust_window_rect_ex_for_dpi(
@@ -5790,8 +5917,8 @@ impl App {
                     limits.ptMinTrackSize.x = bounds.right - bounds.left;
                     limits.ptMinTrackSize.y = bounds.bottom - bounds.top;
                 } else {
-                    limits.ptMinTrackSize.x = self.px(1100) + 16;
-                    limits.ptMinTrackSize.y = self.px(660) + 39;
+                    limits.ptMinTrackSize.x = self.px(860) + 16;
+                    limits.ptMinTrackSize.y = self.px(580) + 39;
                 }
                 LRESULT(0)
             }
@@ -5802,8 +5929,11 @@ impl App {
                     self.minimized = false;
                     self.place();
                     self.sync_anim_timer();
-                    if self.initialized && self.still_dirty && !self.busy {
-                        self.job("preview-still", false);
+                    if self.initialized {
+                        self.repaint_now();
+                        if self.still_dirty && !self.busy {
+                            self.job("preview-still", false);
+                        }
                     }
                 }
                 LRESULT(0)
@@ -5881,7 +6011,7 @@ impl App {
                 self.hovered = 0;
                 self.hovered_item = -1;
                 self.update_modal_hover = 0;
-                self.repaint();
+                self.repaint_now();
                 LRESULT(0)
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
@@ -6008,6 +6138,13 @@ impl App {
                     }
                 } else if w.0 == TIMER_DESKTOP_DEBOUNCE {
                     self.flush_desktop_debounce();
+                } else if w.0 == TIMER_ANIM {
+                    if self.step_animations() {
+                        self.repaint_now();
+                    } else {
+                        self.sync_anim_timer();
+                        self.repaint();
+                    }
                 } else if w.0 == TIMER_UPDATE_GLOW {
                     let window_visible = unsafe {
                         !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool()
@@ -6177,6 +6314,7 @@ impl App {
                     let _ = KillTimer(Some(hwnd), 3);
                     let _ = KillTimer(Some(hwnd), TIMER_UPDATE_GLOW);
                     let _ = KillTimer(Some(hwnd), TIMER_DESKTOP_DEBOUNCE);
+                    let _ = KillTimer(Some(hwnd), TIMER_ANIM);
                 }
                 if self.live_pending {
                     self.live_pending = false;
@@ -6819,6 +6957,8 @@ impl App {
                     _ => layout::PAGE_WALLPAPER,
                 };
                 self.place();
+                self.sync_anim_timer();
+                self.repaint_now();
                 if self.page == layout::PAGE_PREFERENCES && !self.busy {
                     self.job("startup-query", false);
                 }
@@ -6827,6 +6967,8 @@ impl App {
             if id == INSPECTOR_PLAYBACK || id == INSPECTOR_ADJUST {
                 self.inspector_tab = id - INSPECTOR_PLAYBACK;
                 self.place();
+                self.sync_anim_timer();
+                self.repaint_now();
                 return;
             }
             if id == BTN_PREF_THEME_DARK || id == BTN_PREF_THEME_WHITE {
@@ -6835,7 +6977,7 @@ impl App {
                     self.dark_theme = dark;
                     self.apply_dark_chrome();
                     self.save();
-                    self.repaint();
+                    self.repaint_now();
                 }
                 return;
             }
@@ -6846,7 +6988,8 @@ impl App {
                     PREFS_TAB_GENERAL
                 };
                 self.place();
-                self.repaint();
+                self.sync_anim_timer();
+                self.repaint_now();
                 return;
             }
             if id == BTN_PREF_PROF_ADAPTIVE
@@ -6899,7 +7042,8 @@ impl App {
                     DESKTOP_TAB_TASKBAR
                 };
                 self.place();
-                self.repaint();
+                self.sync_anim_timer();
+                self.repaint_now();
                 return;
             }
             if id == SPEED_RESET {
@@ -7143,7 +7287,7 @@ impl App {
             if self.hovered != id || self.hovered_item != row {
                 self.hovered = id;
                 self.hovered_item = row;
-                self.repaint();
+                self.repaint_now();
             }
             if self.pressed != 0 {
                 if let Some(widget) = self.control(self.pressed).cloned() {
@@ -7296,7 +7440,7 @@ impl App {
             if widget.kind == Kind::Slider {
                 self.pointer(WM_MOUSEMOVE, x, y);
             }
-            self.repaint();
+            self.repaint_now();
             return;
         }
         if message == WM_LBUTTONUP {
@@ -7310,7 +7454,7 @@ impl App {
                     self.activate(id, BN_CLICKED);
                 }
             }
-            self.repaint();
+            self.repaint_now();
             return;
         }
         if message == WM_LBUTTONDBLCLK {
@@ -12036,5 +12180,23 @@ mod startup_toggle_tests {
         assert!(super::App::is_ui_available_for_job(true, "preview-still"));
         assert!(super::App::is_ui_available_for_job(false, "convert"));
         assert!(!super::App::is_ui_available_for_job(true, "convert"));
+    }
+
+    #[test]
+    fn slide_spring_converges_cleanly_and_maps_all_sections() {
+        assert_eq!(super::page_to_rail_slot(super::layout::PAGE_WALLPAPER), 0.0);
+        assert_eq!(super::page_to_rail_slot(super::layout::PAGE_DESKTOP), 1.0);
+        assert_eq!(super::page_to_rail_slot(super::layout::PAGE_WIDGETS), 2.0);
+        assert_eq!(super::page_to_rail_slot(super::layout::PAGE_PREFERENCES), 3.0);
+        assert_eq!(super::desktop_tab_to_slot(super::layout::DESKTOP_TAB_TOP_BAR_BEHAVIOR), 4.0);
+        assert_eq!(super::prefs_tab_to_slot(super::layout::PREFS_TAB_AUTOMATION), 1.0);
+
+        let mut pos = 0.0f32;
+        for _ in 0..30 {
+            let next = super::step_slide_slot(pos, 3.0, 1.0 / 60.0);
+            assert!(next >= pos && next <= 3.0);
+            pos = next;
+        }
+        assert_eq!(pos, 3.0);
     }
 }

@@ -153,38 +153,55 @@ pub const WGT_CATALOG_ROW_HEIGHT: f32 = 54.0;
 pub const WGT_ACTIVE_ROW_HEIGHT: f32 = 46.0;
 
 pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
-    let rail_w = 74.0;
-    let margin = 20.0;
-    let col_gap = 18.0;
+    let compact_w = width < 980.0;
+    let rail_w = if compact_w { 66.0 } else { 74.0 };
+    let margin = if compact_w { 14.0 } else { 20.0 };
+    let col_gap = if compact_w { 12.0 } else { 18.0 };
     let bottom_y = height - 16.0;
     let has_library = page == PAGE_WALLPAPER;
     let lib_w = if has_library {
-        (width * 0.175).clamp(228.0, 260.0)
+        (width * 0.175).clamp(if compact_w { 196.0 } else { 228.0 }, 260.0)
     } else {
         0.0
     };
     let side = rail_w + lib_w;
     let main_x = side + margin;
-    let main_w = width - side - 2.0 * margin;
+    let main_w = (width - side - 2.0 * margin).max(320.0);
 
     let content_top = if page == PAGE_DESKTOP || page == PAGE_PREFERENCES {
         104.0
     } else {
         60.0
     };
-    let content_h = bottom_y - content_top;
+    let content_h = (bottom_y - content_top).max(200.0);
 
     let (cw, rw) = if page == PAGE_DESKTOP {
-        let left_w = ((main_w - col_gap) * 0.43).clamp(368.0, 540.0);
+        let min_rw = if compact_w { 320.0 } else { 360.0 };
+        let max_lw = (main_w - col_gap - min_rw).max(260.0);
+        let left_w = ((main_w - col_gap) * 0.43)
+            .clamp(if compact_w { 276.0 } else { 368.0 }, 540.0)
+            .min(max_lw);
         (left_w, main_w - col_gap - left_w)
     } else if page == PAGE_WALLPAPER {
-        let right_w = (width * 0.24).clamp(306.0, 348.0);
+        let min_cw = if compact_w { 270.0 } else { 340.0 };
+        let max_rw = (main_w - col_gap - min_cw).max(240.0);
+        let right_w = (width * 0.24)
+            .clamp(if compact_w { 268.0 } else { 306.0 }, 348.0)
+            .min(max_rw);
         (main_w - col_gap - right_w, right_w)
     } else if page == PAGE_WIDGETS {
-        let left_w = ((main_w - col_gap) * 0.56).clamp(430.0, 860.0);
+        let min_rw = if compact_w { 290.0 } else { 330.0 };
+        let max_lw = (main_w - col_gap - min_rw).max(300.0);
+        let left_w = ((main_w - col_gap) * 0.56)
+            .clamp(if compact_w { 320.0 } else { 430.0 }, 860.0)
+            .min(max_lw);
         (left_w, main_w - col_gap - left_w)
     } else if inspector_tab == PREFS_TAB_GENERAL {
-        let left_w = ((main_w - col_gap) * 0.52).clamp(380.0, 740.0);
+        let min_rw = if compact_w { 260.0 } else { 320.0 };
+        let max_lw = (main_w - col_gap - min_rw).max(290.0);
+        let left_w = ((main_w - col_gap) * 0.52)
+            .clamp(if compact_w { 300.0 } else { 380.0 }, 740.0)
+            .min(max_lw);
         (left_w, main_w - col_gap - left_w)
     } else {
         let half = (main_w - col_gap) / 2.0;
@@ -212,11 +229,12 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
     };
 
     // Sculpted Left Icon Rail (4 vertical icon-over-label tabs)
+    let nav_x = ((rail_w - 52.0) * 0.5).max(4.0);
     for (index, id) in [180, 183, 184, 182].into_iter().enumerate() {
         put(
             id,
             Pane::Shell,
-            11.0,
+            nav_x,
             20.0 + index as f32 * 58.0,
             52.0,
             50.0,
@@ -279,9 +297,9 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             );
         }
         let rotate_y = height - 88.0;
-        let next_w = 46.0;
-        let shuf_w = 44.0;
-        let rot_w = (inner_lib - next_w - shuf_w - 8.0).max(80.0);
+        let next_w = 44.0_f32.min((inner_lib * 0.24).max(38.0));
+        let shuf_w = 42.0_f32.min((inner_lib * 0.23).max(36.0));
+        let rot_w = (inner_lib - next_w - shuf_w - 8.0).max(52.0);
         put(CMB_LIB_AUTOROTATE, Pane::Shell, lib_x, rotate_y, rot_w, 28.0);
         put(BTN_LIB_SHUFFLE, Pane::Shell, lib_x + rot_w + 4.0, rotate_y, shuf_w, 28.0);
         put(BTN_LIB_NEXT, Pane::Shell, lib_x + rot_w + shuf_w + 8.0, rotate_y, next_w, 28.0);
@@ -310,11 +328,12 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
         put(109, Pane::Center, 10.0 + st_w, status_y, (inner_cw - 12.0 - st_w).max(80.0), 18.0);
 
         let bar_y = status_y + status_h + 8.0;
-        let refresh_w = 36.0;
-        let stop_w = (inner_cw * 0.17).clamp(68.0, 92.0).round();
-        let pause_w = (inner_cw * 0.17).clamp(68.0, 88.0).round();
-        let apply_w = (inner_cw * 0.24).clamp(90.0, 118.0).round();
-        let auto_opt_w = (inner_cw - refresh_w - stop_w - pause_w - apply_w - 24.0).clamp(108.0, 152.0);
+        let refresh_w = 34.0;
+        let bar_pool = (inner_cw - refresh_w - 24.0).max(160.0);
+        let apply_w = (bar_pool * 0.27).clamp(58.0, 118.0).round();
+        let stop_w = (bar_pool * 0.21).clamp(48.0, 92.0).round();
+        let pause_w = (bar_pool * 0.20).clamp(46.0, 88.0).round();
+        let auto_opt_w = (bar_pool - apply_w - stop_w - pause_w).clamp(64.0, 152.0).round();
         let refresh_x = inner_cw - refresh_w;
         let stop_x = refresh_x - 6.0 - stop_w;
         let pause_x = stop_x - 6.0 - pause_w;
@@ -380,7 +399,7 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                 );
             }
         }
-        scene.right_height = content_h;
+        scene.right_height = content_h.max(if inspector_tab == INSPECTOR_TAB_ADJUST { 334.0 } else { 468.0 });
     } else if page == PAGE_DESKTOP {
         // Full-width 5-tab segmented pill bar spanning cleanly above both columns
         scene.desktop_tabs_bar = Rect::new(main_x, 60.0, main_w, 34.0);
@@ -411,9 +430,9 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
             || inspector_tab == DESKTOP_TAB_TOP_BAR_BEHAVIOR
         {
             let py = preview_h + 18.0;
-            let prev_w = 122.0;
-            let rst_w = 72.0;
-            put(641, Pane::Center, 16.0, py, (c_w - prev_w - rst_w - 48.0).max(120.0), 28.0);
+            let prev_w = if c_w < 340.0 { 98.0 } else { 122.0 };
+            let rst_w = if c_w < 340.0 { 58.0 } else { 72.0 };
+            put(641, Pane::Center, 16.0, py, (c_w - prev_w - rst_w - 48.0).max(80.0), 28.0);
             put(
                 BTN_TOPBAR_PREVIEW_MODE,
                 Pane::Center,
@@ -858,7 +877,7 @@ mod tests {
 
     #[test]
     fn panes_fit_default_minimum_and_large_windows() {
-        for (width, height) in [(1100.0, 660.0), (1580.0, 900.0), (1920.0, 1080.0)] {
+        for (width, height) in [(860.0, 580.0), (1100.0, 660.0), (1580.0, 900.0), (1920.0, 1080.0), (2200.0, 1280.0)] {
             for page in [PAGE_WALLPAPER, PAGE_PREFERENCES, PAGE_DESKTOP, PAGE_WIDGETS] {
                 let tabs = if page == PAGE_WALLPAPER {
                     &[INSPECTOR_TAB_PLAYBACK, INSPECTOR_TAB_ADJUST][..]
@@ -945,6 +964,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sidebar_and_panels_reflow_smoothly_across_resizes() {
+        let small = layout(860.0, 580.0, PAGE_WALLPAPER, INSPECTOR_TAB_PLAYBACK);
+        let medium = layout(1280.0, 800.0, PAGE_WALLPAPER, INSPECTOR_TAB_PLAYBACK);
+        let wide = layout(2000.0, 1120.0, PAGE_WALLPAPER, INSPECTOR_TAB_PLAYBACK);
+        assert!(small.sidebar.w < medium.sidebar.w);
+        assert!(small.center.w < medium.center.w && medium.center.w < wide.center.w);
+        assert!(small.right.w < medium.right.w);
+
+        let d_small = layout(860.0, 580.0, PAGE_DESKTOP, DESKTOP_TAB_TASKBAR);
+        let d_wide = layout(1920.0, 1080.0, PAGE_DESKTOP, DESKTOP_TAB_TASKBAR);
+        assert!(d_small.desktop_tabs_bar.w < d_wide.desktop_tabs_bar.w);
+        assert!(d_small.center.w < d_wide.center.w && d_small.right.w < d_wide.right.w);
     }
 
     #[test]

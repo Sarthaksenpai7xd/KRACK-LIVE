@@ -123,6 +123,10 @@ pub struct View {
     pub exp_icon_style: String,
     pub exp_compact_tabs: bool,
     pub dark_theme: bool,
+    pub nav_slide_slot: Option<f32>,
+    pub desktop_tab_slide_slot: Option<f32>,
+    pub prefs_tab_slide_slot: Option<f32>,
+    pub inspector_tab_slide_slot: Option<f32>,
 }
 
 impl Default for View {
@@ -218,6 +222,10 @@ impl Default for View {
             exp_icon_style: "pill".into(),
             exp_compact_tabs: false,
             dark_theme: true,
+            nav_slide_slot: None,
+            desktop_tab_slide_slot: None,
+            prefs_tab_slide_slot: None,
+            inspector_tab_slide_slot: None,
         }
     }
 }
@@ -234,6 +242,7 @@ pub struct Component {
     pub primary: bool,
     pub toggle: bool,
     pub dark: bool,
+    pub skip_selected_bg: bool,
     pub value: i32,
     pub low: i32,
     pub high: i32,
@@ -1610,6 +1619,16 @@ pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
     // 2. Left Navigation Rail (#161616 / #E9E9E9) with 1px divider
     c.fill(s.rail, pal.panel, 0.0);
     c.line(s.rail.right(), 0.0, s.rail.right(), s.height, pal.border, 1.0);
+    if let Some(slot) = v.nav_slide_slot {
+        let nav_x = ((s.rail.w - 52.0) * 0.5).max(4.0);
+        let nav_y = 20.0 + slot.clamp(0.0, 3.0) * 58.0;
+        draw_selected_state(c, Rect::new(nav_x, nav_y, 52.0, 50.0), &pal, 12.0, false);
+        c.fill(
+            Rect::new((nav_x - 6.0).max(2.0), nav_y + 12.0, 2.5, 26.0),
+            pal.selected_border,
+            1.2,
+        );
+    }
     c.label(
         &krack_core::build::short_version(),
         Rect::new(0.0, s.height - 28.0, s.rail.w, 18.0),
@@ -1703,13 +1722,35 @@ pub fn shell(c: &mut Canvas, s: &Scene, v: &View) {
         );
     }
 
-    // 6. Tab strips container background (#161616 / #E9E9E9) + divider
+    // 6. Tab strips container background (#161616 / #E9E9E9) + divider + sliding active pill
     if v.page == PAGE_DESKTOP && s.desktop_tabs_bar.w > 10.0 {
         c.fill(s.desktop_tabs_bar, pal.panel, 10.0);
         c.border(s.desktop_tabs_bar, pal.border, 1.0, 10.0);
+        if let Some(slot) = v.desktop_tab_slide_slot {
+            let tab_w = (s.desktop_tabs_bar.w - 24.0) / 5.0;
+            let x = s.desktop_tabs_bar.x + 4.0 + slot.clamp(0.0, 4.0) * (tab_w + 4.0);
+            draw_selected_state(
+                c,
+                Rect::new(x, s.desktop_tabs_bar.y + 3.0, tab_w, 28.0),
+                &pal,
+                8.0,
+                false,
+            );
+        }
     } else if v.page == PAGE_PREFERENCES && s.prefs_tabs_bar.w > 10.0 {
         c.fill(s.prefs_tabs_bar, pal.panel, 10.0);
         c.border(s.prefs_tabs_bar, pal.border, 1.0, 10.0);
+        if let Some(slot) = v.prefs_tab_slide_slot {
+            let pt_w = (s.prefs_tabs_bar.w - 4.0) / 2.0;
+            let x = s.prefs_tabs_bar.x + slot.clamp(0.0, 1.0) * (pt_w + 4.0);
+            draw_selected_state(
+                c,
+                Rect::new(x, s.prefs_tabs_bar.y + 2.0, pt_w, 28.0),
+                &pal,
+                8.0,
+                false,
+            );
+        }
     }
 
     // 7. Panel surfaces (#161616 / #E9E9E9) for inspector & preferences cards
@@ -2210,6 +2251,11 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
     if right && v.page == PAGE_WALLPAPER {
         let pad = 16.0;
         let iw = card_w - 2.0 * pad;
+        if let Some(slot) = v.inspector_tab_slide_slot {
+            let tab_w = (iw - 8.0) / 2.0;
+            let x = pad + 2.0 + slot.clamp(0.0, 1.0) * (tab_w + 4.0);
+            draw_selected_state(c, Rect::new(x, 14.0, tab_w, 28.0), &pal, 8.0, false);
+        }
         whisper_divider_pal(c, pad, 48.0, pad + iw, &pal);
 
         if v.inspector_tab == INSPECTOR_TAB_ADJUST {
@@ -2531,11 +2577,12 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         } else {
             pal.text2
         };
-        if v.selected {
+        if v.selected && !v.skip_selected_bg {
             draw_selected_state(c, r, &pal, 12.0, v.focus);
-        } else if v.hover {
+        } else if !v.selected && v.hover {
             c.fill(r, pal.raised, 12.0);
-        } else if v.focus {
+        }
+        if v.focus {
             c.border(r, pal.selected_border, 1.1, 12.0);
         }
         nav_icon(c, v.id - 180, r.x + r.w * 0.5, r.y + 18.5, 18.0, icon_color);
@@ -2545,11 +2592,12 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
 
     // 2. Tabs (Desktop & Preferences)
     if top_underline_tab {
-        if v.selected {
+        if v.selected && !v.skip_selected_bg {
             draw_selected_state(c, r, &pal, 8.0, v.focus);
-        } else if v.hover && v.enabled {
+        } else if !v.selected && v.hover && v.enabled {
             c.fill(r, pal.raised, 8.0);
-        } else if v.focus {
+        }
+        if v.focus {
             c.border(r, pal.selected_border, 1.0, 8.0);
         }
         let fg = if !v.enabled {
@@ -2589,11 +2637,12 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
 
     // 4. Segmented Pills (uses shared selected-state token cleanly!)
     if segmented_pill {
-        if v.selected && v.enabled {
+        if v.selected && v.enabled && !v.skip_selected_bg {
             draw_selected_state(c, r, &pal, 8.0, v.focus);
-        } else if v.hover && v.enabled {
+        } else if !v.selected && v.hover && v.enabled {
             c.fill(r, pal.raised, 8.0);
-        } else if v.focus {
+        }
+        if v.focus {
             c.border(r, pal.selected_border, 1.0, 8.0);
         }
         let fg = if !v.enabled {
