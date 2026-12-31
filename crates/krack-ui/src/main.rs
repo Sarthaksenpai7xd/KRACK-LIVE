@@ -105,7 +105,8 @@ fn main() -> std::process::ExitCode {
         .collect();
     if args.iter().skip(1).any(|a| a == "--uninstall") {
         let quiet = args.iter().skip(1).any(|a| a == "--quiet");
-        return match krack_win::uninstall::run_uninstall(quiet) {
+        let purge = args.iter().skip(1).any(|a| a == "--purge");
+        return match krack_win::uninstall::run_uninstall_with_options(quiet, purge) {
             Ok(code) => std::process::ExitCode::from(code as u8),
             Err(error) => {
                 eprintln!("KRACK: {error}");

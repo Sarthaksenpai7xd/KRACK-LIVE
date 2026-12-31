@@ -1,7 +1,7 @@
 //! Native Win32 uninstaller invoked via `KRACK.exe --uninstall`.
 //! Uses only standard Win32/COM APIs (zero `.cmd`, `.ps1`, `cmd.exe`,
-//! `powershell.exe`, or `WScript.Shell` invocations) and always preserves user
-//! data under `%LOCALAPPDATA%\KRACK`.
+//! `powershell.exe`, or `WScript.Shell` invocations) with interactive
+//! keep-data vs purge choices via `TaskDialogIndirect`.
 
 use crate::fileio::read_json;
 use crate::paths;
@@ -27,13 +27,17 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Controls::{
+    TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_CANCEL_BUTTON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_USE_COMMAND_LINKS,
+};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHChangeNotify, SHGetKnownFolderPath,
     ShellLink, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SLGP_RAWPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, WM_CLOSE,
+    EnumWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDCANCEL, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, WM_CLOSE,
 };
 
 const PRODUCT_NAME: &str = "KRACK";
@@ -151,6 +155,78 @@ fn show_msg(text: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEB
     let title = to_wide("KRACK Uninstall");
     let body = to_wide(text);
     unsafe { MessageBoxW(None, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), flags).0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UninstallChoice {
+    KeepData,
+    DeleteAllData,
+    Cancel,
+}
+
+fn show_uninstall_dialog() -> UninstallChoice {
+    const BTN_KEEP: i32 = 1001;
+    const BTN_PURGE: i32 = 1002;
+    let title = to_wide("Uninstall KRACK");
+    let instruction = to_wide("Choose how you want to uninstall KRACK");
+    let content = to_wide(
+        "You can keep your wallpaper library and settings for future updates, or remove all KRACK application data.",
+    );
+    let keep_text = to_wide(
+        "Uninstall (keep settings and library)\nDefault — removes program files and keeps %LOCALAPPDATA%\\KRACK.",
+    );
+    let purge_text = to_wide(
+        "Uninstall and delete all data\nStops runtime, verifies static-restore.json is empty, removes binaries, and deletes %LOCALAPPDATA%\\KRACK.",
+    );
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: BTN_KEEP,
+            pszButtonText: PCWSTR(keep_text.as_ptr()),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: BTN_PURGE,
+            pszButtonText: PCWSTR(purge_text.as_ptr()),
+        },
+    ];
+    let cfg = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        pszMainInstruction: PCWSTR(instruction.as_ptr()),
+        pszContent: PCWSTR(content.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: BTN_KEEP,
+        ..Default::default()
+    };
+    let mut pressed = IDCANCEL.0;
+    let hr = unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, None) };
+    if hr.is_err() {
+        let fallback = show_msg(
+            "Uninstall KRACK?\n\nYour library, playlists, widgets, and saved settings in %LOCALAPPDATA%\\KRACK will be preserved.",
+            MB_YESNO | MB_ICONQUESTION,
+        );
+        return if fallback == IDYES.0 {
+            UninstallChoice::KeepData
+        } else {
+            UninstallChoice::Cancel
+        };
+    }
+    match pressed {
+        BTN_KEEP => UninstallChoice::KeepData,
+        BTN_PURGE => UninstallChoice::DeleteAllData,
+        _ => UninstallChoice::Cancel,
+    }
+}
+
+pub(crate) fn purge_user_data_dir(data_dir: &Path) -> Result<()> {
+    check_restore_journal_empty(data_dir)?;
+    if data_dir.exists() {
+        fs::remove_dir_all(data_dir)
+            .map_err(|e| Error::new(format!("Could not delete %LOCALAPPDATA%\\KRACK: {e}")))?;
+    }
+    Ok(())
 }
 
 fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
@@ -481,7 +557,24 @@ fn dir_contains_only_file(dir: &Path, target_file: &Path) -> bool {
     saw_target
 }
 
-fn perform_uninstall(quiet: bool) -> Result<i32> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UninstallPlan {
+    Prompt,
+    KeepQuiet,
+    PurgeQuiet,
+}
+
+fn resolve_uninstall_plan(quiet: bool, purge: bool) -> UninstallPlan {
+    if purge {
+        UninstallPlan::PurgeQuiet
+    } else if quiet {
+        UninstallPlan::KeepQuiet
+    } else {
+        UninstallPlan::Prompt
+    }
+}
+
+fn perform_uninstall(quiet: bool, purge: bool) -> Result<i32> {
     let exe_path =
         std::env::current_exe().map_err(|e| Error::new(format!("Cannot locate executable: {e}")))?;
     let install_dir = exe_path
@@ -497,15 +590,15 @@ fn perform_uninstall(quiet: bool) -> Result<i32> {
     let manifest = read_json(&manifest_path, crate::fileio::MESSAGE_LIMIT)?;
     let manifest_files = validate_uninstall_manifest(&manifest)?;
 
-    if !quiet {
-        let choice = show_msg(
-            "Uninstall KRACK?\n\nYour library, playlists, widgets, and saved settings in %LOCALAPPDATA%\\KRACK will be preserved.",
-            MB_YESNO | MB_ICONQUESTION,
-        );
-        if choice != IDYES.0 {
-            return Ok(0);
-        }
-    }
+    let delete_user_data = match resolve_uninstall_plan(quiet, purge) {
+        UninstallPlan::Prompt => match show_uninstall_dialog() {
+            UninstallChoice::KeepData => false,
+            UninstallChoice::DeleteAllData => true,
+            UninstallChoice::Cancel => return Ok(0),
+        },
+        UninstallPlan::KeepQuiet => false,
+        UninstallPlan::PurgeQuiet => true,
+    };
 
     close_other_studio_instances(&exe_path)?;
     stop_running_runtime(&install_dir)?;
@@ -536,28 +629,39 @@ fn perform_uninstall(quiet: bool) -> Result<i32> {
         schedule_delete_on_reboot(&install_dir);
     }
 
+    if delete_user_data {
+        purge_user_data_dir(&data_dir)?;
+    }
+
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 
-    if !quiet {
-        show_msg(
-            "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved. The main executable finishes removing on restart.",
-            MB_OK | MB_ICONINFORMATION,
-        );
+    if !quiet && !purge {
+        let done_msg = if delete_user_data {
+            "KRACK and all data in %LOCALAPPDATA%\\KRACK have been uninstalled. The main executable finishes removing on restart."
+        } else {
+            "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved. The main executable finishes removing on restart."
+        };
+        show_msg(done_msg, MB_OK | MB_ICONINFORMATION);
     }
     Ok(0)
 }
 
-/// Runs the native per-user uninstaller. Shows clean Win32 dialogs unless `quiet` is true.
-pub fn run_uninstall(quiet: bool) -> Result<i32> {
-    let result = perform_uninstall(quiet);
+/// Runs the native per-user uninstaller.
+pub fn run_uninstall_with_options(quiet: bool, purge: bool) -> Result<i32> {
+    let result = perform_uninstall(quiet, purge);
     if let Err(ref err) = result {
-        if !quiet {
+        if !quiet && !purge {
             show_msg(&err.to_string(), MB_OK | MB_ICONERROR);
         }
     }
     result
+}
+
+/// Runs the native per-user uninstaller preserving `%LOCALAPPDATA%\KRACK`.
+pub fn run_uninstall(quiet: bool) -> Result<i32> {
+    run_uninstall_with_options(quiet, false)
 }
 
 #[cfg(test)]
@@ -634,5 +738,31 @@ mod tests {
         }
         assert!(dir_contains_only_file(&tmp, &self_exe));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn uninstall_plan_and_purge_safety_checks_work() {
+        assert_eq!(resolve_uninstall_plan(false, false), UninstallPlan::Prompt);
+        assert_eq!(resolve_uninstall_plan(true, false), UninstallPlan::KeepQuiet);
+        assert_eq!(resolve_uninstall_plan(false, true), UninstallPlan::PurgeQuiet);
+        assert_eq!(resolve_uninstall_plan(true, true), UninstallPlan::PurgeQuiet);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "krack-purge-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("selection.json"), b"{}").unwrap();
+        fs::write(tmp.join("static-restore.json"), br#"[{"monitor":"1"}]"#).unwrap();
+
+        // Must refuse purge when static-restore.json is non-empty!
+        assert!(purge_user_data_dir(&tmp).is_err());
+        assert!(tmp.join("selection.json").exists());
+
+        // Succeeds once static-restore.json is empty.
+        fs::write(tmp.join("static-restore.json"), b"[]").unwrap();
+        assert!(purge_user_data_dir(&tmp).is_ok());
+        assert!(!tmp.exists());
     }
 }
