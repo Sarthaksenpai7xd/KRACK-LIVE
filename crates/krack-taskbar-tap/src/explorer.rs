@@ -71,7 +71,7 @@ const E_POINTER: HRESULT = HRESULT(-2147467261);
 const E_NOINTERFACE: HRESULT = HRESULT(-2147467262);
 
 pub(crate) const EXPLORER_TAP_SHARED_MAGIC: u32 = 0x4C57_4558; // 'LWEX'
-pub(crate) const EXPLORER_TAP_SHARED_VERSION: u32 = 7;
+pub(crate) const EXPLORER_TAP_SHARED_VERSION: u32 = 8;
 
 pub(crate) const DRIVE_NATIVE: u32 = 0;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -822,7 +822,24 @@ pub(crate) fn normalize_theme_class(cls: &str) -> &str {
 
 #[inline]
 fn smooth_explorer_tint_rgb(adaptive_rgb: u32) -> u32 {
-    crate::smooth_obsidian_tint(adaptive_rgb, adaptive_rgb != 0)
+    if adaptive_rgb == 0 {
+        0x101012
+    } else {
+        crate::smooth_obsidian_tint(adaptive_rgb, true)
+    }
+}
+
+fn explorer_address_pill_colors(cfg: &ExplorerCfg) -> (u32, u32) {
+    if cfg.wallpaper_is_light {
+        (0x34F2_F2F4, 0x3A00_0000)
+    } else {
+        let base = if cfg.adaptive_tint_rgb != 0 {
+            smooth_explorer_tint_rgb(cfg.adaptive_tint_rgb)
+        } else {
+            0x121214
+        };
+        (0x2600_0000 | base, 0x28FF_FFFF)
+    }
 }
 
 unsafe fn get_window_class(hwnd: HWND) -> String {
@@ -1124,14 +1141,18 @@ pub(crate) fn render_drive_bar_rgba(
     shape: u32,
     is_fill: bool,
     state_id: i32,
-    _is_light: bool,
+    is_light: bool,
 ) -> Vec<u32> {
     let mut out = vec![0u32; (w.max(1) * h.max(1)) as usize];
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
     let fill_color = |x: i32, y: i32| -> (u8, u8, u8, f32) {
         if !is_fill {
-            return (0xFF, 0xFF, 0xFF, 0.11);
+            return if is_light {
+                (0x18, 0x18, 0x1A, 0.14)
+            } else {
+                (0xFF, 0xFF, 0xFF, 0.11)
+            };
         }
         let tx = (x as f32 / wf).clamp(0.0, 1.0);
         let ty = 1.0 - (y as f32 / hf).clamp(0.0, 1.0);
@@ -1151,13 +1172,15 @@ pub(crate) fn render_drive_bar_rgba(
                 lerp(0x22 as f32, 0x57 as f32, tx * 0.65 + ty * 0.35),
                 0.92,
             ),
-            // Smooth luminous ice-silver gradient (#B4C6E8 -> #EEF3FF)
-            _ => (
-                lerp(0xB4 as f32, 0xEE as f32, tx * 0.55 + ty * 0.45),
-                lerp(0xC6 as f32, 0xF3 as f32, tx * 0.55 + ty * 0.45),
-                lerp(0xE8 as f32, 0xFF as f32, tx * 0.55 + ty * 0.45),
-                0.92,
-            ),
+            // Clean monochrome silver gradient matching KRACK dark/light surfaces
+            _ if is_light => {
+                let c = lerp(0x46 as f32, 0x72 as f32, tx * 0.55 + ty * 0.45);
+                (c, c, c, 0.90)
+            }
+            _ => {
+                let c = lerp(0xC6 as f32, 0xF2 as f32, tx * 0.55 + ty * 0.45);
+                (c, c, c, 0.92)
+            }
         }
     };
     match shape {
@@ -1384,11 +1407,15 @@ unsafe fn fill_premul_solid_rect(hdc: HDC, rc: &RECT, argb: u32) {
     }
 }
 
-unsafe fn paint_explorer_bg_tint(hdc: HDC, rc: &RECT, cfg: &ExplorerCfg) {
+unsafe fn clear_explorer_alpha_zero(hdc: HDC, rc: &RECT) {
     if let Some(pb) = apis().pat_blt {
         // BLACKNESS (0x00000042) sets RGB=0, A=0 for live glass composition.
         pb(hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, 0x0000_0042);
     }
+}
+
+unsafe fn paint_explorer_bg_tint(hdc: HDC, rc: &RECT, cfg: &ExplorerCfg) {
+    clear_explorer_alpha_zero(hdc, rc);
     let veil = explorer_veil_argb(cfg);
     if (veil >> 24) > 0 {
         fill_premul_solid_rect(hdc, rc, veil);
@@ -2071,13 +2098,15 @@ unsafe fn handle_draw_theme_bg(
         && matches!(part_id, 1 | 2)
         && (2..=6).contains(&state_id)
     {
-        paint_explorer_bg_tint(hdc, r, &cfg);
+        // Clear cleanly to alpha=0 without stacking a second opaque veil outside rounded corners.
+        clear_explorer_alpha_zero(hdc, r);
         if cfg.icon_style == ICON_PILL {
-            let radius = (h as f32 * 0.5).min(16.0);
+            let radius = (h as f32 * 0.5).min(14.0);
             let is_selected = matches!(state_id, 3 | 5 | 6);
+            let card_rgb = if cfg.wallpaper_is_light { 0x000000 } else { 0xFFFFFF };
             let fill_a = if is_selected { 0.14 } else { 0.08 };
             let border_a = if is_selected { 0.24 } else { 0.14 };
-            let px = render_rounded_card_rgba(w, h, radius, 0xFFFFFF, fill_a, 0xFFFFFF, border_a);
+            let px = render_rounded_card_rgba(w, h, radius, card_rgb, fill_a, card_rgb, border_a);
             blit_rgba_premul(hdc, r, w, h, &px);
         }
         return true;
@@ -2087,11 +2116,11 @@ unsafe fn handle_draw_theme_bg(
     if base_cls.eq_ignore_ascii_case("ScrollBar") && cfg.clean_scrollbars {
         match part_id {
             4..=7 => {
-                paint_explorer_bg_tint(hdc, r, &cfg);
+                clear_explorer_alpha_zero(hdc, r);
                 return true;
             }
             2 | 3 => {
-                paint_explorer_bg_tint(hdc, r, &cfg);
+                clear_explorer_alpha_zero(hdc, r);
                 let is_hot = state_id != 1;
                 let fill_a = if is_hot { 0.42 } else { 0.22 };
                 let horiz = part_id == 2;
@@ -2105,20 +2134,21 @@ unsafe fn handle_draw_theme_bg(
                 };
                 let tw = tr.right - tr.left;
                 let th = tr.bottom - tr.top;
+                let thumb_rgb = if cfg.wallpaper_is_light { 0x000000 } else { 0xFFFFFF };
                 let px = render_rounded_card_rgba(
                     tw,
                     th,
                     (tw.min(th) as f32) * 0.5,
-                    0xFFFFFF,
+                    thumb_rgb,
                     fill_a,
-                    0xFFFFFF,
+                    thumb_rgb,
                     if is_hot { 0.25 } else { 0.0 },
                 );
                 blit_rgba_premul(hdc, &tr, tw, th, &px);
                 return true;
             }
             1 => {
-                paint_explorer_bg_tint(hdc, r, &cfg);
+                clear_explorer_alpha_zero(hdc, r);
                 return true;
             }
             _ => {}
@@ -2127,9 +2157,10 @@ unsafe fn handle_draw_theme_bg(
 
     // 5. Transparent Chrome (Header, PaneSeparator, NavPane, Status, Toolbar, Rebar)!
     if base_cls.eq_ignore_ascii_case("Header") {
-        paint_explorer_bg_tint(hdc, r, &cfg);
+        clear_explorer_alpha_zero(hdc, r);
         if part_id == 1 && (state_id % 3 == 2 || state_id % 3 == 0) {
-            let px = render_rounded_card_rgba(w, h, 6.0, 0xFFFFFF, 0.12, 0xFFFFFF, 0.18);
+            let hdr_rgb = if cfg.wallpaper_is_light { 0x000000 } else { 0xFFFFFF };
+            let px = render_rounded_card_rgba(w, h, 6.0, hdr_rgb, 0.12, hdr_rgb, 0.18);
             blit_rgba_premul(hdc, r, w, h, &px);
         }
         return true;
@@ -3307,7 +3338,7 @@ unsafe fn mux_apply_target(t: &mut SavedMuxTarget, p: &MuxDpPtrs, cfg: &Explorer
             }
         }
         ExplorerXamlKind::AddressSearchPill => {
-            let (tint, rim) = (0x240C_0E15u32, 0x28FF_FFFFu32);
+            let (tint, rim) = explorer_address_pill_colors(cfg);
             if !p.border_bg.is_null() {
                 let b = mux_solid_brush(tint);
                 if !b.is_null() {
@@ -4208,7 +4239,13 @@ mod tests {
             104
         );
         assert_eq!(EXPLORER_TAP_SHARED_MAGIC, 0x4C57_4558);
-        assert_eq!(EXPLORER_TAP_SHARED_VERSION, 7);
+        assert_eq!(EXPLORER_TAP_SHARED_VERSION, 8);
+        let dark_pill = explorer_address_pill_colors(&ExplorerCfg::default());
+        let light_pill = explorer_address_pill_colors(&ExplorerCfg {
+            wallpaper_is_light: true,
+            ..ExplorerCfg::default()
+        });
+        assert_ne!(dark_pill, light_pill);
     }
 
     #[test]
