@@ -350,6 +350,31 @@ impl CompBarVisuals {
     }
 }
 
+impl Drop for CompBarVisuals {
+    fn drop(&mut self) {
+        let _ = self.backdrop_visual.SetOpacity(0.0);
+        if let Ok(children) = self._root.Children() {
+            let _ = children.RemoveAll();
+        }
+        let _ = self._target.SetRoot(None);
+    }
+}
+
+pub(crate) fn is_external_foreground_app(exe_name: Option<&str>) -> bool {
+    let Some(raw) = exe_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    !matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "explorer.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "searchhost.exe"
+            | "krack.exe"
+            | "krack.runtime.exe"
+    )
+}
+
 fn scale_to_base_dip_anchored(
     x_dip: f32,
     y_dip: f32,
@@ -1298,6 +1323,7 @@ pub struct TopBarController {
     dirty: bool,
     hidden_for_fs: bool,
     hidden_for_app: bool,
+    external_app_active: bool,
     repositioned_for_app: bool,
     hotkey_open: bool,
     active_position: String,
@@ -1328,7 +1354,7 @@ impl TopBarController {
     }
 
     pub fn with_shared_media(media_worker: MediaSessionWorker) -> Self {
-        let (w, h, r, y) = island_target_geom(IslandState::Idle, 32.0, true, false, 100);
+        let (w, h, r, y) = island_target_geom(IslandState::Hidden, 32.0, true, false, 100);
         Self {
             settings: TopBarSettings::default(),
             bars: Vec::new(),
@@ -1353,7 +1379,7 @@ impl TopBarController {
             spring_h: SpringVal::new(h),
             spring_r: SpringVal::new(r),
             spring_y: SpringVal::new(y),
-            spring_alpha: SpringVal::new(1.0),
+            spring_alpha: SpringVal::new(0.0),
             spring_expand: SpringVal::new(0.0),
             spring_split_gap: SpringVal::new(0.0),
             vol_slider_p: SpringVal::new(0.0),
@@ -1365,8 +1391,8 @@ impl TopBarController {
             page_slide: SpringVal::new(0.0),
             squiggle_amp: SpringVal::new(0.0),
             last_anim_step: None,
-            last_island_state: IslandState::Idle,
-            last_compact_state: IslandState::Idle,
+            last_island_state: IslandState::Hidden,
+            last_compact_state: IslandState::Hidden,
             eq_time_sec: 0.0,
             audio_meter: MasterPeakMeter::new(),
             beat_env: AudioBeatEnvelope::new(),
@@ -1411,6 +1437,7 @@ impl TopBarController {
             dirty: false,
             hidden_for_fs: false,
             hidden_for_app: false,
+            external_app_active: false,
             repositioned_for_app: false,
             hotkey_open: false,
             active_position: "top-center".into(),
@@ -1655,7 +1682,25 @@ impl TopBarController {
     }
 
     fn effectively_hidden(&self) -> bool {
-        self.hidden_for_fs || (self.hidden_for_app && !self.hotkey_open)
+        self.hidden_for_fs
+            || ((self.hidden_for_app || self.external_app_active) && !self.hotkey_open)
+    }
+
+    fn has_active_media_content(&self) -> bool {
+        self.settings.show_media
+            && (self.media_info.playing
+                || (!self.settings.media_only_when_playing && self.media_info.active))
+            && !self.media_info.title.is_empty()
+    }
+
+    pub(crate) fn has_active_content(&self) -> bool {
+        self.expanded
+            || self.pinned
+            || self.hotkey_open
+            || self.osd.is_some()
+            || self.toast.is_some()
+            || self.current_timer_remaining().is_some()
+            || self.has_active_media_content()
     }
 
     fn effective_pos_spec(&self) -> &str {
@@ -1714,19 +1759,35 @@ impl TopBarController {
         }
         let next_hide = exe_name
             .is_some_and(|exe| top_bar_app_matches(&self.settings.hide_apps, exe));
+        let next_ext = is_external_foreground_app(exe_name);
         let next_repo = exe_name
             .is_some_and(|exe| top_bar_app_matches(&self.settings.reposition_apps, exe));
-        if next_hide != self.hidden_for_app {
+        if next_hide != self.hidden_for_app || next_ext != self.external_app_active {
             self.hidden_for_app = next_hide;
-            if next_hide && !self.hotkey_open {
+            self.external_app_active = next_ext;
+            if (next_hide || next_ext) && !self.hotkey_open {
                 self.expanded = false;
                 self.pinned = false;
                 self.pointer_inside = false;
                 self.hover_expand_at = None;
                 self.leave_deadline = None;
                 self.auto_reveal_peek_until = None;
+                self.osd = None;
+                self.last_osd = None;
+                self.toast = None;
                 self.dragging = None;
                 self.sync_island_targets(true);
+                for bar in &mut self.bars {
+                    if bar.shown && !bar.bar_hwnd.0.is_null() {
+                        unsafe {
+                            let _ = ShowWindow(bar.bar_hwnd, SW_HIDE);
+                        }
+                        bar.shown = false;
+                    }
+                }
+                TOP_BAR_INPUT.with(|cell| {
+                    cell.borrow_mut().hit_shapes.clear();
+                });
             }
             self.dirty = true;
         }
@@ -1905,6 +1966,7 @@ impl TopBarController {
             .set_enabled_for(WorkerConsumer::TopBar, false);
         self.set_hi_res_timer(false);
         self.destroy_windows();
+        self.actions.clear();
         self.comp_rt = None;
         self.comp_suspended = false;
         self.fs_hidden_since = None;
@@ -1921,7 +1983,10 @@ impl TopBarController {
         self.collapsed_by_click = false;
         self.user_picked_page = false;
         TOP_BAR_INPUT.with(|cell| {
-            cell.borrow_mut().hit_shapes.clear();
+            let mut s = cell.borrow_mut();
+            s.hit_shapes.clear();
+            s.pending_events.clear();
+            s.notify_hwnd = 0;
         });
         self.toast = None;
         self.osd = None;
@@ -1931,6 +1996,7 @@ impl TopBarController {
         self.pinned = false;
         self.hotkey_open = false;
         self.hidden_for_app = false;
+        self.external_app_active = false;
         self.repositioned_for_app = false;
         self.dots_expanded = false;
         self.vol_slider_open = false;
@@ -1939,6 +2005,20 @@ impl TopBarController {
         self.hover_zone = HitZone::None;
         self.leave_deadline = None;
         self.dragging = None;
+        self.last_island_state = IslandState::Hidden;
+        self.last_compact_state = IslandState::Hidden;
+        let (hw, hh, hr, hy) = island_target_geom(
+            IslandState::Hidden,
+            f32::from(self.settings.height_px),
+            self.is_notch_mode(),
+            self.settings.minimal_notch,
+            self.settings.scale_pct,
+        );
+        self.spring_w.snap(hw);
+        self.spring_h.snap(hh);
+        self.spring_r.snap(hr);
+        self.spring_y.snap(hy);
+        self.spring_alpha.snap(0.0);
         self.spring_expand.snap(0.0);
         self.spring_split_gap.snap(0.0);
         self.vol_slider_p.snap(0.0);
@@ -1961,10 +2041,10 @@ impl TopBarController {
     }
 
     fn desired_island_state(&self) -> IslandState {
-        if self.effectively_hidden() {
+        if self.effectively_hidden() || !self.has_active_content() {
             return IslandState::Hidden;
         }
-        if self.expanded || self.pinned {
+        if self.expanded || self.pinned || self.hotkey_open {
             return IslandState::Expanded;
         }
         if self.osd.is_some() {
@@ -1982,14 +2062,10 @@ impl TopBarController {
         if self.current_timer_remaining().is_some() {
             return IslandState::Timer;
         }
-        if self.settings.show_media
-            && (self.media_info.playing
-                || (!self.settings.media_only_when_playing && self.media_info.active))
-            && !self.media_info.title.is_empty()
-        {
+        if self.has_active_media_content() {
             return IslandState::Media;
         }
-        IslandState::Idle
+        IslandState::Hidden
     }
 
     fn is_notch_mode(&self) -> bool {
@@ -2488,11 +2564,16 @@ impl TopBarController {
 
         let mut any_bar_fs_changed = false;
         let mut hidden_monitors: Vec<isize> = Vec::new();
-        let hide_for_app_now = self.hidden_for_app && !self.hotkey_open;
+        let hide_for_app_now =
+            (self.hidden_for_app || self.external_app_active) && !self.hotkey_open;
+        let hide_for_inactive = self.last_island_state == IslandState::Hidden
+            && self.spring_alpha.val <= 0.04
+            && !self.is_animating();
         for bar in &mut self.bars {
             let bar_fs = (self.settings.hide_in_fullscreen
                 && fullscreen_monitors.contains(&bar.monitor))
-                || hide_for_app_now;
+                || hide_for_app_now
+                || hide_for_inactive;
             if bar_fs != bar.hidden_for_fs {
                 bar.hidden_for_fs = bar_fs;
                 any_bar_fs_changed = true;
@@ -2903,6 +2984,11 @@ impl TopBarController {
         for ev in events {
             match ev {
                 BarEvent::MouseMove(mon, raw_px, raw_py) => {
+                    if self.effectively_hidden()
+                        || (!self.has_active_content() && self.dragging.is_none())
+                    {
+                        continue;
+                    }
                     let canvas_w = self
                         .bars
                         .iter()
@@ -3315,6 +3401,11 @@ impl TopBarController {
                     self.finish_active_drag(now, Some(px));
                 }
                 BarEvent::MouseWheel(mon, delta, shift) => {
+                    // Never surface or wake the Island when user is scrolling in desktop/apps
+                    // unless the Island is actively expanded and pointer-focused.
+                    if self.effectively_hidden() || !self.expanded || !self.pointer_inside {
+                        continue;
+                    }
                     let step_sign = if delta > 0 { 1i32 } else { -1i32 };
                     if shift {
                         let next = (i32::from(self.brightness_pct) + step_sign * 5)
@@ -3328,28 +3419,20 @@ impl TopBarController {
                             self.settings.all_monitors,
                             next,
                         );
-                        if !self.expanded {
-                            self.trigger_osd(OsdKind::Brightness, next, false, now);
-                        } else {
-                            if self.last_anim_step.is_none() {
-                                self.last_anim_step = Some(now);
-                            }
-                            self.dirty = true;
+                        if self.last_anim_step.is_none() {
+                            self.last_anim_step = Some(now);
                         }
+                        self.dirty = true;
                     } else {
                         let next = (i32::from(self.volume_pct) + step_sign * 4).clamp(0, 100) as u8;
                         self.volume_pct = next;
                         self.volume_muted = next == 0;
                         self.vol_fill_p.set_target(f32::from(next));
                         let _ = self.vol_watcher.set_pct(now, next);
-                        if !self.expanded {
-                            self.trigger_osd(OsdKind::Volume, next, self.volume_muted, now);
-                        } else {
-                            if self.last_anim_step.is_none() {
-                                self.last_anim_step = Some(now);
-                            }
-                            self.dirty = true;
+                        if self.last_anim_step.is_none() {
+                            self.last_anim_step = Some(now);
                         }
+                        self.dirty = true;
                     }
                 }
                 BarEvent::FilesDropped(_mon, paths_in) => {
@@ -3563,6 +3646,12 @@ impl TopBarController {
 
     fn destroy_windows(&mut self) {
         for mut bar in self.bars.drain(..) {
+            unsafe {
+                if !bar.bar_hwnd.0.is_null() {
+                    let _ = ShowWindow(bar.bar_hwnd, SW_HIDE);
+                    DragAcceptFiles(bar.bar_hwnd, false);
+                }
+            }
             bar.comp = None;
             bar.dib = None;
             unsafe {
@@ -3698,7 +3787,7 @@ impl TopBarController {
             } else {
                 None
             };
-            let mut bm = BarMonitor {
+            let bm = BarMonitor {
                 monitor: mon,
                 mon_left: rect.left,
                 mon_top: rect.top,
@@ -3733,8 +3822,6 @@ impl TopBarController {
                     px_h,
                     SWP_NOACTIVATE,
                 );
-                let _ = ShowWindow(final_hwnd, SW_SHOWNOACTIVATE);
-                bm.shown = true;
             }
             self.bars.push(bm);
         }
@@ -3857,6 +3944,8 @@ impl TopBarController {
         };
         let round_stroke = self.cached_round_stroke.as_ref();
         let auto_hidden = self.effectively_hidden()
+            || !self.has_active_content() && !self.is_animating()
+            || (self.last_island_state == IslandState::Hidden && self.spring_alpha.val <= 0.04)
             || (self.settings.mode == "auto-reveal" && self.spring_alpha.val < 0.08);
         let wants_backdrop = matches!(self.settings.surface.as_str(), "glass" | "adaptive" | "clear");
 
@@ -3874,10 +3963,11 @@ impl TopBarController {
         );
         let exp_rect = Frect::new((CANVAS_W_DIP - exp_w) * 0.5, exp_y, exp_w, exp_h);
         let is_anim = self.is_busy_animating();
+        let hide_inactive_now = auto_hidden && !is_anim;
 
         for bar in &mut self.bars {
             let scale = bar.dpi as f32 / 96.0;
-            if bar.hidden_for_fs {
+            if bar.hidden_for_fs || hide_inactive_now {
                 if bar.shown && !bar.bar_hwnd.0.is_null() {
                     unsafe {
                         let _ = ShowWindow(bar.bar_hwnd, SW_HIDE);
@@ -6728,6 +6818,10 @@ mod tests {
         let mut ctrl = TopBarController::new();
         ctrl.settings.enabled = true;
         ctrl.settings.mode = "auto-reveal".into();
+        ctrl.settings.show_media = true;
+        ctrl.media_info.playing = true;
+        ctrl.media_info.active = true;
+        ctrl.media_info.title = "Active Track".into();
         ctrl.expanded = true;
         ctrl.pointer_inside = true;
         ctrl.sync_island_targets(true);
@@ -6738,8 +6832,8 @@ mod tests {
         assert!(!ctrl.expanded);
         assert!(!ctrl.pointer_inside);
         assert!(ctrl.auto_reveal_peek_until.is_some());
-        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
-        assert_eq!(ctrl.last_island_state, IslandState::Idle);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Media);
+        assert_eq!(ctrl.last_island_state, IslandState::Media);
 
         ctrl.auto_reveal_peek_until = Some(Instant::now() - Duration::from_millis(10));
         let _ = ctrl.tick(&[]);
@@ -6753,8 +6847,12 @@ mod tests {
         let mut ctrl = TopBarController::new();
         ctrl.settings.enabled = true;
         ctrl.settings.mode = "notch".into();
-        ctrl.last_compact_state = IslandState::Idle;
-        let (_, idle_h, _, _) = island_target_geom_for_mode("notch", IslandState::Idle, 32.0, false);
+        ctrl.settings.show_media = true;
+        ctrl.media_info.playing = true;
+        ctrl.media_info.active = true;
+        ctrl.media_info.title = "Active Track".into();
+        ctrl.last_compact_state = IslandState::Media;
+        let (_, idle_h, _, _) = island_target_geom_for_mode("notch", IslandState::Media, 32.0, false);
         ctrl.expanded = true;
         ctrl.sync_island_targets(true);
         assert_eq!(ctrl.spring_expand.val, 1.0);
@@ -7723,6 +7821,117 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn island_appears_only_while_own_content_is_active() {
+        let mut ctrl = TopBarController::new();
+        ctrl.settings.enabled = true;
+        ctrl.settings.mode = "island".into();
+        ctrl.sync_island_targets(true);
+
+        // No active media, timer, OSD, toast, or expanded state -> completely hidden.
+        assert!(!ctrl.has_active_content());
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+
+        // Active media appears -> Media state becomes visible.
+        ctrl.settings.show_media = true;
+        ctrl.media_info.playing = true;
+        ctrl.media_info.active = true;
+        ctrl.media_info.title = "Nightfall".into();
+        ctrl.sync_island_targets(true);
+        assert!(ctrl.has_active_content());
+        assert_eq!(ctrl.desired_island_state(), IslandState::Media);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(true));
+
+        // When playback stops under media_only_when_playing=true, Island hides again.
+        ctrl.media_info.playing = false;
+        ctrl.sync_island_targets(true);
+        assert!(!ctrl.has_active_content());
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+
+        // Active focus timer shows Timer state and hides again once cleared.
+        ctrl.start_focus_timer(15);
+        ctrl.sync_island_targets(true);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Timer);
+        ctrl.timer_end = None;
+        ctrl.timer_paused_rem = None;
+        ctrl.sync_island_targets(true);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+    }
+
+    #[test]
+    fn island_does_not_appear_on_scroll_or_external_apps_like_brave() {
+        let mut ctrl = TopBarController::new();
+        ctrl.settings.enabled = true;
+        ctrl.settings.mode = "island".into();
+        ctrl.settings.show_media = true;
+        ctrl.settings.show_volume = true;
+        ctrl.sync_island_targets(true);
+
+        // 1. Mouse wheel scrolling while collapsed/idle must never pop OSD or reveal the Island.
+        push_event(BarEvent::MouseWheel(0, 120, false));
+        push_event(BarEvent::MouseWheel(0, -120, true));
+        let _ = ctrl.tick(&[]);
+        assert!(ctrl.osd.is_none(), "scroll wheel must not pop OSD");
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+
+        // 2. Active media shows when focused on Desktop (`explorer.exe`),
+        //    and hides immediately when switching to an external app (`brave.exe`).
+        ctrl.media_info.playing = true;
+        ctrl.media_info.active = true;
+        ctrl.media_info.title = "Track".into();
+        ctrl.set_foreground_app(Some("explorer.exe"));
+        ctrl.sync_island_targets(true);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Media);
+
+        ctrl.set_foreground_app(Some("brave.exe"));
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+
+        // Hover / scroll while Brave is foreground remains ignored.
+        push_event(BarEvent::MouseMove(0, 370.0, 10.0));
+        push_event(BarEvent::MouseWheel(0, 120, false));
+        let _ = ctrl.tick(&[]);
+        assert!(!ctrl.expanded);
+        assert!(ctrl.osd.is_none());
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+    }
+
+    #[test]
+    fn island_is_fully_removed_when_krack_closes() {
+        let mut ctrl = TopBarController::new();
+        let mut settings = TopBarSettings::default();
+        settings.enabled = true;
+        settings.mode = "island".into();
+        settings.surface = "obsidian".into();
+        ctrl.apply(&settings, false);
+
+        let hwnds: Vec<HWND> = ctrl.bars.iter().map(|b| b.bar_hwnd).collect();
+        assert!(!hwnds.is_empty(), "apply() should create TopBar window(s)");
+
+        ctrl.restore();
+        assert!(ctrl.bars.is_empty(), "restore() must drain TopBar windows");
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+        assert_eq!(ctrl.status_json().num_field("monitors"), Some(0.0));
+        TOP_BAR_INPUT.with(|cell| {
+            let s = cell.borrow();
+            assert!(s.hit_shapes.is_empty());
+            assert!(s.pending_events.is_empty());
+            assert_eq!(s.notify_hwnd, 0);
+        });
+        for hwnd in hwnds {
+            if !hwnd.0.is_null() {
+                assert!(
+                    unsafe {
+                        !windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool()
+                    },
+                    "TopBar HWND must be destroyed on close/restore"
+                );
             }
         }
     }

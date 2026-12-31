@@ -4903,6 +4903,7 @@ impl Controller {
                 self.rotations.clear();
                 self.shutdown = true;
                 self.policy.set(STOPPING, true);
+                self.top_bar.restore();
                 self.widgets.restore();
                 self.stop_domain();
                 self.state = "stopped".into();
@@ -6273,9 +6274,7 @@ impl Controller {
                     self.top_bar_fs_mons.clear();
                     self.top_bar_fs_checked = None;
                 }
-                if !self.top_bar_settings.hide_apps.is_empty()
-                    || !self.top_bar_settings.reposition_apps.is_empty()
-                {
+                if self.top_bar_settings.enabled {
                     let due_fg = self.visibility_dirty
                         || self
                             .top_bar_fg_checked
@@ -7324,6 +7323,7 @@ impl Controller {
             QueuedMsg::Shutdown => {
                 self.policy.set(STOPPING, true);
                 self.publish_policy(false);
+                self.top_bar.restore();
                 self.shutdown = true;
             }
         }
