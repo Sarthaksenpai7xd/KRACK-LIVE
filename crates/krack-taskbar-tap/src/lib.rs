@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 53;
+pub const TAP_SHARED_VERSION: u32 = 54;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -3288,7 +3288,13 @@ unsafe fn build_smooth_backdrop_brush(
     blur_sigma: f32,
     saturation: f32,
 ) -> Option<CompositionBrush> {
-    let factory_key: EffectFactoryKey = (1, blur_sigma.to_bits(), saturation.to_bits(), 0, 0);
+    let factory_key: EffectFactoryKey = (
+        canonical_iunknown_key(compositor.as_raw()),
+        blur_sigma.to_bits(),
+        saturation.to_bits(),
+        0,
+        0,
+    );
     let cached = UI_STATE.with(|cell| {
         cell.try_borrow()
             .ok()
@@ -6871,6 +6877,7 @@ fn publish_bar_metrics(
     if !changed {
         return false;
     }
+    shared.metrics_seq.fetch_add(1, Ordering::AcqRel);
     slot.bar_w_dip_x10.store(bw, Ordering::Relaxed);
     slot.content_left_dip_x10.store(cl, Ordering::Relaxed);
     slot.content_right_dip_x10.store(cr, Ordering::Relaxed);
@@ -7878,18 +7885,20 @@ unsafe fn apply_island_or_shelf_geometry(
                     if prev_tray_in_cap != want_tray_in_cap {
                         let my_bar = target.bar_hwnd;
                         let tray_keys: Vec<usize> = UI_STATE.with(|cell| {
-                            cell.try_borrow()
-                                .map(|s| {
-                                    s.targets
-                                        .iter()
-                                        .filter(|(_, t)| {
-                                            t.kind == TargetKind::SystemTrayGrid
-                                                && (t.bar_hwnd == my_bar
-                                                    || t.bar_hwnd == 0
-                                                    || my_bar == 0)
-                                        })
-                                        .map(|(&k, _)| k)
-                                        .collect()
+                            cell.try_borrow_mut()
+                                .map(|mut s| {
+                                    let mut keys = Vec::new();
+                                    for (&k, t) in s.targets.iter_mut() {
+                                        if t.kind == TargetKind::SystemTrayGrid
+                                            && (t.bar_hwnd == my_bar
+                                                || t.bar_hwnd == 0
+                                                || my_bar == 0)
+                                        {
+                                            t.applied_sig = None;
+                                            keys.push(k);
+                                        }
+                                    }
+                                    keys
                                 })
                                 .unwrap_or_default()
                         });
@@ -10846,6 +10855,8 @@ unsafe extern "system" fn tray_subclass_proc(
             | WM_THEMECHANGED
             | WM_DWMCOMPOSITIONCHANGED
             | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_INITMENUPOPUP
+            | WM_ENTERMENULOOP
     ) && !IN_SWCA_SUBCLASS.with(|g| g.get())
         && !GLOBAL_SHUTDOWN.load(Ordering::Acquire)
     {
@@ -12415,7 +12426,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 53);
+        assert_eq!(TAP_SHARED_VERSION, 54);
         let mut fly_cfg = TapConfigSnapshot {
             enabled: true,
             mode: TAP_MODE_CLEAR,

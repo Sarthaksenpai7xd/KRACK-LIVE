@@ -2302,6 +2302,7 @@ fn dispatch_cleanup_all(ctx: &Arc<PanelTapContext>) {
                 if let Some(pr) = props {
                     release_panel_ui_props(pr);
                 }
+                crate::clear_thread_effect_factories();
             }
             if p.fetch_sub(1, Ordering::AcqRel) == 1 {
                 if let Some(ref ev) = ev_cb {

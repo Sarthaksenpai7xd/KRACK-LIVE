@@ -187,8 +187,30 @@ static EXPLORER_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static EXPLORER_GENERATION: AtomicU32 = AtomicU32::new(0);
 static EXPLORER_WAKE_EVENT: AtomicIsize = AtomicIsize::new(0);
 static EXPLORER_SHARED_ADDR: AtomicIsize = AtomicIsize::new(0);
+static EXPLORER_SHARED_REFS: AtomicU32 = AtomicU32::new(0);
 static EXPLORER_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static EXP_DIAG_PERM_DENIED: AtomicBool = AtomicBool::new(false);
+
+struct SharedAddrGuard(*const ExplorerTapSharedState);
+
+impl SharedAddrGuard {
+    fn acquire() -> Option<Self> {
+        EXPLORER_SHARED_REFS.fetch_add(1, Ordering::AcqRel);
+        let addr = EXPLORER_SHARED_ADDR.load(Ordering::Acquire);
+        if addr == 0 {
+            EXPLORER_SHARED_REFS.fetch_sub(1, Ordering::AcqRel);
+            None
+        } else {
+            Some(Self(addr as *const ExplorerTapSharedState))
+        }
+    }
+}
+
+impl Drop for SharedAddrGuard {
+    fn drop(&mut self) {
+        EXPLORER_SHARED_REFS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub(crate) fn is_any_active() -> bool {
     EXPLORER_WORKER_ACTIVE.load(Ordering::Acquire)
@@ -283,14 +305,14 @@ unsafe fn own_process_has_cabinet_window() -> bool {
 }
 
 fn current_cfg() -> ExplorerCfg {
-    active_cfg_lock().try_lock().map_or_else(|_| {
-        let a = EXPLORER_SHARED_ADDR.load(Ordering::Acquire);
-        if a != 0 {
-            ExplorerCfg::from_shared(unsafe { &*(a as *const ExplorerTapSharedState) })
-        } else {
-            ExplorerCfg::default()
-        }
-    }, |g| *g)
+    active_cfg_lock().try_lock().map_or_else(
+        |_| {
+            SharedAddrGuard::acquire().map_or_else(ExplorerCfg::default, |g| {
+                ExplorerCfg::from_shared(unsafe { &*g.0 })
+            })
+        },
+        |g| *g,
+    )
 }
 
 fn patched_slots() -> &'static Mutex<Vec<(usize, usize)>> {
@@ -1936,27 +1958,31 @@ unsafe extern "system" fn hook_ext_text_out(
                         let tb_c = (tc >> 16) & 0xFF;
                         let h_px = (tr.bottom - tr.top).max(0);
                         let w_px = (tr.right - tr.left).max(0);
-                        for row in 0..h_px {
-                            let row_p = px_ptr.add((row * stride) as usize);
-                            for col in 0..w_px {
-                                let p = &mut *row_p.add(col as usize);
-                                let luma = ((u32::from(p.rgbRed)
-                                    + (u32::from(p.rgbGreen) << 1)
-                                    + u32::from(p.rgbBlue))
-                                    >> 2)
-                                    .min(255);
-                                if luma == 0 {
-                                    continue;
+                        if stride > 0 && stride >= w_px && h_px > 0 && w_px > 0 {
+                            for row in 0..h_px {
+                                let row_p = px_ptr.add((row * stride) as usize);
+                                for col in 0..w_px {
+                                    let p = &mut *row_p.add(col as usize);
+                                    let luma = ((u32::from(p.rgbRed)
+                                        + (u32::from(p.rgbGreen) << 1)
+                                        + u32::from(p.rgbBlue))
+                                        >> 2)
+                                        .min(255);
+                                    if luma == 0 {
+                                        continue;
+                                    }
+                                    let alpha = u32::from(gamma_lut()[luma as usize]);
+                                    p.rgbRed = ((tr_c * alpha + 127) / 255) as u8;
+                                    p.rgbGreen = ((tg_c * alpha + 127) / 255) as u8;
+                                    p.rgbBlue = ((tb_c * alpha + 127) / 255) as u8;
+                                    p.rgbReserved = alpha as u8;
                                 }
-                                let alpha = u32::from(gamma_lut()[luma as usize]);
-                                p.rgbRed = ((tr_c * alpha + 127) / 255) as u8;
-                                p.rgbGreen = ((tg_c * alpha + 127) / 255) as u8;
-                                p.rgbBlue = ((tb_c * alpha + 127) / 255) as u8;
-                                p.rgbReserved = alpha as u8;
                             }
+                            let _ = end_bp(hpb, 1);
+                            rendered = true;
+                        } else {
+                            let _ = end_bp(hpb, 0);
                         }
-                        let _ = end_bp(hpb, 1);
-                        rendered = true;
                     } else {
                         let _ = end_bp(hpb, 0);
                     }
@@ -2343,14 +2369,11 @@ unsafe extern "system" fn hook_draw_icon_ex(
 // ---------- Pure-Rust Safe PE IAT & Delay-Load IAT Patcher ----------
 
 #[inline]
-unsafe fn patch_slot(slot_ptr: *mut usize, orig_expected: usize, detour: usize) -> bool {
-    let cur = *slot_ptr;
+unsafe fn patch_slot(slot_ptr: *mut usize, _orig_expected: usize, detour: usize) -> bool {
+    let slot_atomic = std::sync::atomic::AtomicUsize::from_ptr(slot_ptr);
+    let cur = slot_atomic.load(Ordering::Acquire);
     if cur == detour {
         return false;
-    }
-    if orig_expected != 0 && cur != orig_expected {
-        // Still patch delay-load stubs ONLY when orig_expected is not strictly matched.
-        let _ = orig_expected;
     }
     let mut old_prot = PAGE_PROTECTION_FLAGS(0);
     if VirtualProtect(
@@ -2363,7 +2386,7 @@ unsafe fn patch_slot(slot_ptr: *mut usize, orig_expected: usize, detour: usize) 
     {
         return false;
     }
-    *slot_ptr = detour;
+    slot_atomic.store(detour, Ordering::Release);
     let _ = VirtualProtect(
         slot_ptr.cast(),
         std::mem::size_of::<usize>(),
@@ -2640,7 +2663,7 @@ fn remove_explorer_hooks() {
             )
             .is_ok()
             {
-                *slot_ptr = orig;
+                std::sync::atomic::AtomicUsize::from_ptr(slot_ptr).store(orig, Ordering::Release);
                 let _ = VirtualProtect(
                     slot_ptr.cast(),
                     std::mem::size_of::<usize>(),
@@ -3438,9 +3461,8 @@ unsafe extern "system" fn mux_msg_wndproc(
                 .ok()
                 .map_or(0u32, |st| st.targets.values().filter(|t| t.styled).count() as u32)
         });
-        let sh_addr = EXPLORER_SHARED_ADDR.load(Ordering::Acquire);
-        if sh_addr != 0 {
-            let s = &*(sh_addr as *const ExplorerTapSharedState);
+        if let Some(sh) = SharedAddrGuard::acquire() {
+            let s = &*sh.0;
             s.styled_surfaces.store(styled_count, Ordering::Release);
             if newly_styled > 0 {
                 s.vtc_apply_ok.fetch_add(newly_styled, Ordering::Relaxed);
@@ -4211,6 +4233,12 @@ pub(crate) fn run_explorer_tap_worker(
             ctx.shared_addr.store(0, Ordering::Release);
             EXPLORER_SHARED_ADDR.store(0, Ordering::Release);
             EXPLORER_WAKE_EVENT.store(0, Ordering::Release);
+            let wait_deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while EXPLORER_SHARED_REFS.load(Ordering::Acquire) > 0
+                && std::time::Instant::now() < wait_deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             etc_release(callback as *mut c_void);
             com_release(diag);
             com_release(vts);

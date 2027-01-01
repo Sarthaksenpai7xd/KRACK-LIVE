@@ -67,7 +67,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-const TAP_SHARED_VERSION: u32 = 53;
+const TAP_SHARED_VERSION: u32 = 54;
 const TAP_SHARED_SIZE: usize = 528;
 const TAP_BAR_SLOTS: usize = 8;
 pub(crate) const MAX_TAP_RETRIES: u32 = 6;
@@ -3172,36 +3172,47 @@ impl TaskbarController {
         let Some(s) = self.tap.shared() else {
             return (0, Vec::new());
         };
-        let seq = s.metrics_seq.load(Ordering::Acquire);
-        let mut out = Vec::new();
-        for slot in &s.bars {
-            if slot.valid.load(Ordering::Acquire) == 0 {
+        for _attempt in 0..4 {
+            let seq1 = s.metrics_seq.load(Ordering::Acquire);
+            if (seq1 & 1) != 0 {
+                std::hint::spin_loop();
                 continue;
             }
-            let bar_width_dip = slot.bar_w_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            let content_left_dip = slot.content_left_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            let content_right_dip =
-                slot.content_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            if bar_width_dip < 32.0 || content_right_dip <= content_left_dip {
-                continue;
+            let mut out = Vec::new();
+            for slot in &s.bars {
+                if slot.valid.load(Ordering::Acquire) == 0 {
+                    continue;
+                }
+                let bar_width_dip = slot.bar_w_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                let content_left_dip =
+                    slot.content_left_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                let content_right_dip =
+                    slot.content_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                if bar_width_dip < 32.0 || content_right_dip <= content_left_dip {
+                    continue;
+                }
+                let left_widget_right_dip =
+                    slot.left_widget_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                let tray_left_dip = slot.tray_left_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                let tray_right_dip = slot.tray_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
+                let hwnd = ((slot.hwnd_hi.load(Ordering::Relaxed) as u64) << 32)
+                    | (slot.hwnd_lo.load(Ordering::Relaxed) as u64);
+                out.push(TaskbarLiveBounds {
+                    hwnd: hwnd as isize,
+                    bar_width_dip,
+                    content_left_dip,
+                    content_right_dip,
+                    left_widget_right_dip,
+                    tray_left_dip,
+                    tray_right_dip,
+                });
             }
-            let left_widget_right_dip =
-                slot.left_widget_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            let tray_left_dip = slot.tray_left_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            let tray_right_dip = slot.tray_right_dip_x10.load(Ordering::Relaxed) as f32 / 10.0;
-            let hwnd = ((slot.hwnd_hi.load(Ordering::Relaxed) as u64) << 32)
-                | (slot.hwnd_lo.load(Ordering::Relaxed) as u64);
-            out.push(TaskbarLiveBounds {
-                hwnd: hwnd as isize,
-                bar_width_dip,
-                content_left_dip,
-                content_right_dip,
-                left_widget_right_dip,
-                tray_left_dip,
-                tray_right_dip,
-            });
+            let seq2 = s.metrics_seq.load(Ordering::Acquire);
+            if seq1 == seq2 {
+                return (seq1, out);
+            }
         }
-        (seq, out)
+        (s.metrics_seq.load(Ordering::Acquire), Vec::new())
     }
 
     /// Returns a zero-allocation summary signature for the runtime polling loop.
@@ -3370,7 +3381,7 @@ mod tests {
 
     #[test]
     fn shared_state_matches_tap_dll_contract() {
-        assert_eq!(TAP_SHARED_VERSION, 53);
+        assert_eq!(TAP_SHARED_VERSION, 54);
         assert_eq!(std::mem::size_of::<LegacyTapSharedState>(), 128);
         assert_eq!(std::mem::size_of::<TapBarMetricsSlot>(), 48);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);

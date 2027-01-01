@@ -43,7 +43,9 @@ const IID_ICOREWEBVIEW2_CTRL2: GUID = GUID::from_u128(0xC979903E_D4CA_4228_92EB_
 
 const VIRTUAL_HOST_YT: &str = "krack.local";
 const VIRTUAL_HOST_FILE: &str = "krack-file.local";
-const COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW: i32 = 1;
+const COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS: i32 = 2;
+const IID_ICOREWEBVIEW2_ENV_OPTIONS: GUID =
+    GUID::from_u128(0x2FDE08A8_1E9A_4766_8C05_95A9CEB9D1C5);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -211,30 +213,124 @@ pub fn detect_webview2_runtime_dll() -> Option<PathBuf> {
     None
 }
 
-fn ensure_browser_autoplay_args() {
-    const REQUIRED: &[&str] = &[
-        "--autoplay-policy=no-user-gesture-required",
-        "--disable-background-timer-throttling",
-        "--disable-renderer-backgrounding",
-        "--disable-features=CalculateNativeWinOcclusion,msSmartScreenProtection,Translate",
-    ];
-    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
-    let mut next = existing.trim().to_string();
-    let mut changed = false;
-    for flag in REQUIRED {
-        if !next.contains(flag) {
-            if !next.is_empty() {
-                next.push(' ');
-            }
-            next.push_str(flag);
-            changed = true;
+fn browser_autoplay_args() -> &'static str {
+    "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion,Translate"
+}
+
+fn alloc_cotask_wide(s: &str) -> *mut u16 {
+    let wide = to_wide(s);
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        let ptr = windows::Win32::System::Com::CoTaskMemAlloc(bytes) as *mut u16;
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         }
+        ptr
     }
-    if changed {
-        unsafe {
-            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next);
-        }
+}
+
+#[repr(C)]
+struct EnvOptionsVtbl {
+    qi: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_additional_args: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT,
+    put_additional_args: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+    get_language: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT,
+    put_language: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+    get_target_ver: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT,
+    put_target_ver: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+    get_sso: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+    put_sso: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
+}
+
+#[repr(C)]
+struct EnvOptions {
+    vtbl: *const EnvOptionsVtbl,
+    refs: AtomicU32,
+}
+
+static ENV_OPTIONS_VTBL: EnvOptionsVtbl = EnvOptionsVtbl {
+    qi: env_opts_qi,
+    add_ref: env_opts_add_ref,
+    release: env_opts_release,
+    get_additional_args: env_opts_get_args,
+    put_additional_args: env_opts_put_str,
+    get_language: env_opts_get_null,
+    put_language: env_opts_put_str,
+    get_target_ver: env_opts_get_null,
+    put_target_ver: env_opts_put_str,
+    get_sso: env_opts_get_sso,
+    put_sso: env_opts_put_sso,
+};
+
+unsafe extern "system" fn env_opts_qi(
+    this: *mut c_void,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if out.is_null() || iid.is_null() {
+        return E_NOINTERFACE;
     }
+    if *iid == IID_IUNKNOWN || *iid == IID_ICOREWEBVIEW2_ENV_OPTIONS {
+        *out = this;
+        env_opts_add_ref(this);
+        S_OK
+    } else {
+        *out = std::ptr::null_mut();
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn env_opts_add_ref(this: *mut c_void) -> u32 {
+    let me = &*(this as *const EnvOptions);
+    me.refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn env_opts_release(this: *mut c_void) -> u32 {
+    let me = &*(this as *const EnvOptions);
+    let prev = me.refs.fetch_sub(1, Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut EnvOptions));
+    }
+    prev.saturating_sub(1)
+}
+
+unsafe extern "system" fn env_opts_get_args(_this: *mut c_void, value: *mut *mut u16) -> HRESULT {
+    if value.is_null() {
+        return windows::Win32::Foundation::E_POINTER;
+    }
+    *value = alloc_cotask_wide(browser_autoplay_args());
+    S_OK
+}
+
+unsafe extern "system" fn env_opts_get_null(_this: *mut c_void, value: *mut *mut u16) -> HRESULT {
+    if !value.is_null() {
+        *value = std::ptr::null_mut();
+    }
+    S_OK
+}
+
+unsafe extern "system" fn env_opts_put_str(_this: *mut c_void, _value: PCWSTR) -> HRESULT {
+    S_OK
+}
+
+unsafe extern "system" fn env_opts_get_sso(_this: *mut c_void, value: *mut BOOL) -> HRESULT {
+    if !value.is_null() {
+        *value = BOOL(0);
+    }
+    S_OK
+}
+
+unsafe extern "system" fn env_opts_put_sso(_this: *mut c_void, _value: BOOL) -> HRESULT {
+    S_OK
+}
+
+fn alloc_env_options() -> *mut c_void {
+    Box::into_raw(Box::new(EnvOptions {
+        vtbl: &ENV_OPTIONS_VTBL,
+        refs: AtomicU32::new(1),
+    })) as *mut c_void
 }
 
 unsafe fn vtable_fn<T: Copy>(obj: *mut c_void, slot: usize) -> T {
@@ -476,6 +572,7 @@ pub struct WebViewHost {
     applied_once: bool,
     script_injected: bool,
     virtual_host_mapped: bool,
+    file_host_mapped: bool,
 }
 
 impl WebViewHost {
@@ -494,7 +591,6 @@ impl WebViewHost {
                 "Microsoft Edge WebView2 Runtime is required for URL/Browser wallpapers. Install it from {WEBVIEW2_DOWNLOAD_URL}"
             )));
         };
-        ensure_browser_autoplay_args();
         let dll_w = to_wide(&dll_path.to_string_lossy());
         let module = unsafe { LoadLibraryW(PCWSTR(dll_w.as_ptr())) }.map_err(|e| {
             Error::new(format!(
@@ -532,18 +628,20 @@ impl WebViewHost {
             init_hr: Cell::new(None),
             last_error: RefCell::new(None),
         });
+        let env_opts = alloc_env_options();
         let env_cb = alloc_callback(state.clone(), IID_ENV_COMPLETED, true);
         let hr = unsafe {
             create_env(
                 1,
                 0,
                 PCWSTR(udf_w.as_ptr()),
-                std::ptr::null_mut(),
+                env_opts,
                 env_cb,
             )
         };
         unsafe {
             com_release(env_cb);
+            com_release(env_opts);
         }
         if hr.is_err() {
             return Err(Error::new(format!(
@@ -565,6 +663,7 @@ impl WebViewHost {
             applied_once: false,
             script_injected: false,
             virtual_host_mapped: false,
+            file_host_mapped: false,
         })
     }
 
@@ -634,7 +733,7 @@ impl WebViewHost {
         }
     }
 
-    fn map_virtual_host(&mut self, host_name: &str, folder: &Path) -> bool {
+    fn map_virtual_host(&mut self, host_name: &str, folder: &Path, access_kind: i32) -> bool {
         let wv3 = self.state.webview3.get();
         if wv3.is_null() {
             return false;
@@ -646,13 +745,22 @@ impl WebViewHost {
             type MapHostFn =
                 unsafe extern "system" fn(*mut c_void, PCWSTR, PCWSTR, i32) -> HRESULT;
             let map_host: MapHostFn = vtable_fn(wv3, 71);
-            let hr = map_host(
-                wv3,
-                PCWSTR(host_w.as_ptr()),
-                PCWSTR(dir_w.as_ptr()),
-                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
-            );
+            let hr = map_host(wv3, PCWSTR(host_w.as_ptr()), PCWSTR(dir_w.as_ptr()), access_kind);
             hr.is_ok()
+        }
+    }
+
+    fn clear_virtual_host(&mut self, host_name: &str) {
+        let wv3 = self.state.webview3.get();
+        if wv3.is_null() {
+            return;
+        }
+        let host_w = to_wide(host_name);
+        unsafe {
+            // ICoreWebView2_3::ClearVirtualHostNameToFolderMapping is vtable slot 72.
+            type ClearHostFn = unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT;
+            let clear_host: ClearHostFn = vtable_fn(wv3, 72);
+            let _ = clear_host(wv3, PCWSTR(host_w.as_ptr()));
         }
     }
 
@@ -703,6 +811,10 @@ impl WebViewHost {
             let nav: NavFn = vtable_fn(wv, 5);
 
             if source.is_youtube {
+                if self.file_host_mapped {
+                    self.clear_virtual_host(VIRTUAL_HOST_FILE);
+                    self.file_host_mapped = false;
+                }
                 let host_dir = paths::data_directory()
                     .unwrap_or_else(|_| std::env::temp_dir().join("KRACK"))
                     .join("WebHost");
@@ -717,7 +829,11 @@ impl WebViewHost {
                 let html_ok = dir_ok && std::fs::write(host_dir.join("yt.html"), yt_html).is_ok();
                 if html_ok
                     && (self.virtual_host_mapped
-                        || self.map_virtual_host(VIRTUAL_HOST_YT, &host_dir))
+                        || self.map_virtual_host(
+                            VIRTUAL_HOST_YT,
+                            &host_dir,
+                            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+                        ))
                 {
                     self.virtual_host_mapped = true;
                     let ts = std::time::SystemTime::now()
@@ -755,18 +871,44 @@ impl WebViewHost {
                 }
             }
 
-            // Local HTML wallpapers mapped via virtual HTTPS host so ES modules / WebGL / CORS work.
+            if self.virtual_host_mapped {
+                self.clear_virtual_host(VIRTUAL_HOST_YT);
+                self.virtual_host_mapped = false;
+            }
+
+            // Local HTML wallpapers: stage only the chosen file into an isolated folder with DENY_CORS
+            // so sibling files in Desktop/Downloads are never exposed to web scripts.
             if source.resolved_url.starts_with("file://") {
                 let p = Path::new(&source.raw_url);
-                if let (Some(parent), Some(fname)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) {
-                    if parent.is_dir() && self.map_virtual_host(VIRTUAL_HOST_FILE, parent) {
-                        let url_w = to_wide(&format!("https://{VIRTUAL_HOST_FILE}/{fname}"));
-                        let hr = nav(wv, PCWSTR(url_w.as_ptr()));
-                        if hr.is_ok() {
-                            return;
+                if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+                    if p.is_file() {
+                        let local_dir = paths::data_directory()
+                            .unwrap_or_else(|_| std::env::temp_dir().join("KRACK"))
+                            .join("WebHost")
+                            .join("LocalFile");
+                        let _ = std::fs::remove_dir_all(&local_dir);
+                        if std::fs::create_dir_all(&local_dir).is_ok()
+                            && std::fs::copy(p, local_dir.join(fname)).is_ok()
+                            && self.map_virtual_host(
+                                VIRTUAL_HOST_FILE,
+                                &local_dir,
+                                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+                            )
+                        {
+                            self.file_host_mapped = true;
+                            let url_w = to_wide(&format!("https://{VIRTUAL_HOST_FILE}/{fname}"));
+                            let hr = nav(wv, PCWSTR(url_w.as_ptr()));
+                            if hr.is_ok() {
+                                return;
+                            }
                         }
                     }
                 }
+            }
+
+            if self.file_host_mapped {
+                self.clear_virtual_host(VIRTUAL_HOST_FILE);
+                self.file_host_mapped = false;
             }
 
             let url_w = to_wide(&source.resolved_url);

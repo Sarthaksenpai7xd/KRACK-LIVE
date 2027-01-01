@@ -20,7 +20,8 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
     WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -142,6 +143,20 @@ fn open_winhttp_get(
     accept_header: &str,
     timeout_ms: u32,
 ) -> Result<(WinHttpHandle, WinHttpHandle, WinHttpHandle)> {
+    open_winhttp_get_with_policy(
+        ep,
+        accept_header,
+        timeout_ms,
+        WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+    )
+}
+
+fn open_winhttp_get_with_policy(
+    ep: &ParsedEndpoint,
+    accept_header: &str,
+    timeout_ms: u32,
+    redirect_policy: u32,
+) -> Result<(WinHttpHandle, WinHttpHandle, WinHttpHandle)> {
     let agent = to_wide(&format!("KRACK/{}", build::VERSION));
     let host_w = to_wide(&ep.host);
     let verb_w = to_wide("GET");
@@ -163,11 +178,10 @@ fn open_winhttp_get(
     let to = i32::try_from(timeout_ms).unwrap_or(5_000);
     unsafe {
         let _ = WinHttpSetTimeouts(session.get(), to, to, to, to);
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         let _ = WinHttpSetOption(
             Some(session.get()),
             WINHTTP_OPTION_REDIRECT_POLICY,
-            Some(&policy.to_ne_bytes()),
+            Some(&redirect_policy.to_ne_bytes()),
         );
     }
 
@@ -300,14 +314,29 @@ fn parse_https_fetch_url(url: &str) -> Result<ParsedEndpoint> {
         let port = p
             .parse::<u16>()
             .map_err(|_| Error::new("invalid HTTPS fetch port"))?;
+        if port != 443 {
+            return Err(Error::new("HTTPS fetch port must be 443"));
+        }
         (h.to_string(), port)
     } else {
         (authority.to_string(), 443)
     };
-    let host_trimmed = host.trim_end_matches('.');
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    let looks_numeric_ip = host_lower.parse::<std::net::IpAddr>().is_ok()
+        || host_lower.split('.').all(|seg| {
+            !seg.is_empty()
+                && (seg.bytes().all(|b| b.is_ascii_digit())
+                    || seg.starts_with("0x") && seg[2..].bytes().all(|b| b.is_ascii_hexdigit()))
+        });
     if host.is_empty()
-        || host_trimmed.is_empty()
-        || !host_trimmed.contains('.')
+        || host_lower.is_empty()
+        || host_lower.contains("..")
+        || !host_lower.contains('.')
+        || looks_numeric_ip
+        || host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
         || !host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -327,8 +356,12 @@ pub fn fetch_https_bytes(url: &str, max_bytes: usize, timeout_ms: u32) -> Result
     const HARD_CAP: usize = 4 * 1024 * 1024;
     let limit = max_bytes.clamp(1, HARD_CAP);
     let ep = parse_https_fetch_url(url)?;
-    let (_session, _connect, request) =
-        open_winhttp_get(&ep, "Accept: */*\r\n", timeout_ms)?;
+    let (_session, _connect, request) = open_winhttp_get_with_policy(
+        &ep,
+        "Accept: */*\r\n",
+        timeout_ms,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    )?;
     read_winhttp_body(&request, limit, 8192)
 }
 
@@ -645,11 +678,20 @@ mod tests {
             "https://user:pass@example.com/x",
             "https://example.com/<script>",
             "https://localhost/test",
+            "https://foo.localhost/test",
+            "https://127.0.0.1/test",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/test",
+            "https://192.168.1.1/test",
+            "https://172.16.0.1/test",
+            "https://0177.0.0.1/test",
+            "https://example.com:8443/test",
             "https://example.com/a|b",
             "https://example.com/a b",
         ] {
             assert!(parse_https_fetch_url(bad).is_err(), "should reject: {bad}");
         }
+        assert!(parse_https_fetch_url("https://example.com/wallpaper.html?v=1").is_ok());
     }
 
     #[test]
