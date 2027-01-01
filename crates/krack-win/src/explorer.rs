@@ -190,6 +190,13 @@ fn should_retire_bridge(
     pid != 0 && pid != shell_pid && !has_cabinet && empty_elapsed_ms >= 2000
 }
 
+fn merge_explorer_target_pids(mut pids: Vec<u32>, shell_pid: u32) -> Vec<u32> {
+    if shell_pid != 0 && !pids.contains(&shell_pid) {
+        pids.push(shell_pid);
+    }
+    pids
+}
+
 fn find_open_cabinet_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     for hwnd in find_open_cabinet_windows() {
@@ -1005,8 +1012,8 @@ impl ExplorerController {
             win10_blur_fallback,
         );
         self.fallback_windows = open_wnds.len() as u32;
-        let open_pids = find_open_cabinet_pids();
         let shell_pid = shell_explorer_pid();
+        let open_pids = merge_explorer_target_pids(find_open_cabinet_pids(), shell_pid);
         let now = Instant::now();
         let mut stale_pids = Vec::new();
         for (&pid, bridge) in self.bridges.iter_mut() {
@@ -1148,6 +1155,9 @@ mod tests {
         assert!(!should_retire_bridge(200, 100, false, 1_999));
         assert!(should_retire_bridge(200, 100, false, 2_000));
         assert!(!should_retire_bridge(0, 100, false, 10_000));
+        assert_eq!(merge_explorer_target_pids(vec![], 4252), vec![4252]);
+        assert_eq!(merge_explorer_target_pids(vec![4252, 900], 4252), vec![4252, 900]);
+        assert_eq!(merge_explorer_target_pids(vec![900], 0), vec![900]);
     }
 
     #[test]
