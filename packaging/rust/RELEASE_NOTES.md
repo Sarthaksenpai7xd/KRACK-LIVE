@@ -1,19 +1,17 @@
-# KRACK 1.1.0 — Release Notes
+# KRACK 1.1.1 — Release Notes
 
-Hardened updater & uninstaller safety, tray overflow & right-click menu styling,
-dark-only high-contrast UI, single widget preview stage with customizable GitHub
-Contributions profile, and ~1,400 lines of dead code removed.
+Fixes Windows 11 system tray overflow and taskbar right-click `MenuFlyout`
+styling so glass, blur, acrylic, clear, and obsidian themes apply cleanly to the
+rounded popup cards with zero outer grey or black box.
 
-## Highlights
+## What Is Fixed
 
-- **Safety & Updater Hardening:** Blocks HTTPS → HTTP redirects on all WinHTTP requests via a shared client helper, downloads installers into a fresh per-run temp subfolder and re-verifies SHA-256 right before launch, restricts `KRACK_UPDATE_URL` HTTP overrides to debug builds, fails closed on corrupt `static-restore.json` and `EnumProcesses` failures during uninstall, schedules locked DLLs for delete-on-reboot, preserves `welcome-state.json` on keep-data uninstall, and replaces command-line `/select,"..."` in Shelf Reveal with `SHOpenFolderAndSelectItems`.
-- **Desktop & UI Polish:** Styles Windows 11 tray overflow and `MenuFlyout` context menus (plus Win10 `NotifyIconOverflowWindow` and `#32768` menus) to match the active Taskbar finish, locks monochrome Dark UI with crisp high-contrast ON/OFF switches and bordered buttons, eliminates nav slide stutter and double-pill hover collisions.
-- **Widgets:** Removes the duplicate preview window, syncs active/catalog previews cleanly, and removes the hardcoded GitHub profile default so each user connects their own `@username` or GitHub URL (`#65`).
-- **Cleanup:** Deleted ~1,200+ lines of unused v4 widget backends/parsers, duplicate WinHTTP loops, and a dead legacy config migration branch.
+- **System Tray Overflow (`TAP_SHARED_VERSION = 52`):** Kept `Grid#OverflowRootGrid` and `TopLevelWindowForOverflowXamlIsland` transparent with zero border, and targeted the actual inner rounded card `Border#OverflowFlyoutBackgroundBorder` directly with the active taskbar `create_fill_brush` finish + crisp rim.
+- **Taskbar Right-Click `MenuFlyout` (`TAP_SHARED_VERSION = 53`):** Added `MenuFlyoutPresenter` to the visual-tree subtree walk so its inner `Border` is always found, and kept `Xaml_WindowedPopupClass` clear (`DWMSBT_NONE` + `DWMWCP_DONOTROUND` + `SWCA(2, 2, 0)`) to remove the double-backdrop slab behind rounded XAML menus.
 
 ## What Is Included
 
 - `KRACK.exe` — Minimalist `#0B0B0B` Direct2D studio app with `--uninstall`. Exits completely (`0 MB`) when closed.
 - `KRACK.Runtime.exe` — Headless live wallpaper, Dynamic Island, Taskbar/Start/Explorer/Panels & Widgets runtime.
-- `KRACK.TaskbarTap.dll` — Windows 11 Explorer XAML visual helper.
-- `KRACK-1.1.0-Setup.exe` — Per-user monochrome Setup Wizard embedding the SHA-256 verified script-free portable package.
+- `KRACK.TaskbarTap.dll` — Windows 11 Explorer XAML visual helper (`v53`).
+- `KRACK-1.1.1-Setup.exe` — Per-user monochrome Setup Wizard embedding the SHA-256 verified script-free portable package.

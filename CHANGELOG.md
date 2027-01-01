@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 — System Tray Overflow & Right-Click Menu Fixes
+
+- **System Tray Overflow (`TAP_SHARED_VERSION = 52`):** Kept `Grid#OverflowRootGrid` and `TopLevelWindowForOverflowXamlIsland` transparent with zero border, and targeted the actual inner rounded card `Border#OverflowFlyoutBackgroundBorder` directly with the active taskbar `create_fill_brush` finish and crisp rim (`03a0d41`).
+- **Taskbar Right-Click `MenuFlyout` (`TAP_SHARED_VERSION = 53`):** Added `MenuFlyoutPresenter` to the Path B visual-tree subtree walk so its inner `Border` is always found, and kept `Xaml_WindowedPopupClass` clear (`DWMSBT_NONE`, `DWMWCP_DONOTROUND`, `SWCA(2, 2, 0)`) to avoid stacking a rectangular SWCA slab behind rounded XAML menus (`5ba0f91`).
+
 ## 1.1.0 — Security Hardening, Desktop Polish & Cleanup
 
 - **Updater & Uninstall Safety:**
