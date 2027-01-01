@@ -45,7 +45,9 @@ try {
  $expectedEntries=@(@($manifest.files.name)+@('package.json')|ForEach-Object {$prefix+$_})
  $extra=@(Compare-Object $expectedEntries $zipFiles)
  if($extra.Count){throw 'ZIP contents do not match the payload allowlist'}
- $commit=$manifest.commit;$version=$manifest.version
+ $commit=$manifest.commit;$version=[string]$manifest.version
+ if($version -notmatch '^\d+\.\d+\.\d+$'){throw "Invalid package version: $version"}
+ if($root -and $root -notmatch '^[A-Za-z0-9._-]+$'){throw "Invalid payload root: $root"}
 }finally{$archive.Dispose()}
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $template=Join-Path $PSScriptRoot 'SetupWizard.cs'

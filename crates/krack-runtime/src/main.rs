@@ -385,6 +385,7 @@ fn run_cli(args: Vec<String>) -> Result<i32> {
         return Ok(0);
     }
     let _apartment = Apartment::new()?;
+    let _ = paths::ensure_startup_migrations();
     if command.verb == "fix-fit" {
         krack_win::wallpaper::set_wallpaper_fit_fill()?;
         let mut value = Json::object();

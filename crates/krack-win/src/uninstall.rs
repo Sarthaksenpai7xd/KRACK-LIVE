@@ -15,7 +15,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH, WPARAM};
-use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+    FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
+    MOVEFILE_REPLACE_EXISTING,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
@@ -220,13 +224,114 @@ fn show_uninstall_dialog() -> UninstallChoice {
     }
 }
 
-pub(crate) fn purge_user_data_dir(data_dir: &Path) -> Result<()> {
-    check_restore_journal_empty(data_dir)?;
-    if data_dir.exists() {
-        fs::remove_dir_all(data_dir)
-            .map_err(|e| Error::new(format!("Could not delete %LOCALAPPDATA%\\KRACK: {e}")))?;
+#[derive(Debug, Default)]
+pub(crate) struct PurgeReport {
+    pub locked_paths: Vec<PathBuf>,
+    pub reboot_scheduled: bool,
+}
+
+fn clear_readonly_attr(path: &Path) {
+    let wide = to_wide(&path.to_string_lossy());
+    unsafe {
+        let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY.0) != 0 {
+            let _ = SetFileAttributesW(
+                PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(attrs & !FILE_ATTRIBUTE_READONLY.0),
+            );
+        }
     }
-    Ok(())
+}
+
+fn try_remove_file_force(path: &Path) -> bool {
+    if fs::remove_file(path).is_ok() {
+        return true;
+    }
+    clear_readonly_attr(path);
+    fs::remove_file(path).is_ok()
+}
+
+fn try_move_out_to_temp(path: &Path, tag: &str) -> Option<PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = unsafe { GetCurrentProcessId() };
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("item");
+    let dest = std::env::temp_dir().join(format!("krack-{tag}-{pid}-{n}-{name}"));
+    let from = to_wide(&path.to_string_lossy());
+    let to = to_wide(&dest.to_string_lossy());
+    let ok = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    }
+    .is_ok();
+    ok.then_some(dest)
+}
+
+fn remove_tree_best_effort(dir: &Path, report: &mut PurgeReport, retry_locked: bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut deferred = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            remove_tree_best_effort(&path, report, retry_locked);
+            clear_readonly_attr(&path);
+            let _ = fs::remove_dir(&path);
+        } else if !try_remove_file_force(&path) {
+            if retry_locked {
+                deferred.push(path);
+            } else if let Some(moved) = try_move_out_to_temp(&path, "stale") {
+                if schedule_delete_on_reboot(&moved) {
+                    report.reboot_scheduled = true;
+                }
+            } else {
+                if schedule_delete_on_reboot(&path) {
+                    report.reboot_scheduled = true;
+                }
+                report.locked_paths.push(path);
+            }
+        }
+    }
+    if !deferred.is_empty() {
+        std::thread::sleep(Duration::from_millis(250));
+        for path in deferred {
+            if !try_remove_file_force(&path) {
+                if let Some(moved) = try_move_out_to_temp(&path, "stale") {
+                    if schedule_delete_on_reboot(&moved) {
+                        report.reboot_scheduled = true;
+                    }
+                } else {
+                    if schedule_delete_on_reboot(&path) {
+                        report.reboot_scheduled = true;
+                    }
+                    report.locked_paths.push(path);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn purge_user_data_dir(data_dir: &Path) -> Result<PurgeReport> {
+    check_restore_journal_empty(data_dir)?;
+    let mut report = PurgeReport::default();
+    if !data_dir.exists() {
+        return Ok(report);
+    }
+    // Try direct bottom-up deletion first, clearing read-only attributes and moving
+    // locked TapCache/WebView2 files out to %TEMP% so %LOCALAPPDATA%\KRACK removes cleanly.
+    remove_tree_best_effort(data_dir, &mut report, true);
+    clear_readonly_attr(data_dir);
+    if fs::remove_dir(data_dir).is_err() && data_dir.exists() && report.locked_paths.is_empty() {
+        let _ = fs::remove_dir_all(data_dir);
+    }
+    Ok(report)
 }
 
 fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
@@ -432,7 +537,7 @@ fn check_restore_journal_empty(data_dir: &Path) -> Result<()> {
     let non_empty = match json {
         Json::Array(ref items) => !items.is_empty(),
         Json::Object(ref map) => !map.is_empty(),
-        _ => false,
+        _ => true,
     };
     if non_empty {
         return Err(Error::new(
@@ -537,11 +642,9 @@ fn remove_owned_registry(install_dir: &Path) {
     }
 }
 
-fn schedule_delete_on_reboot(path: &Path) {
+fn schedule_delete_on_reboot(path: &Path) -> bool {
     let w = to_wide(&path.to_string_lossy());
-    unsafe {
-        let _ = MoveFileExW(PCWSTR(w.as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT);
-    }
+    unsafe { MoveFileExW(PCWSTR(w.as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT) }.is_ok()
 }
 
 fn dir_contains_only_file(dir: &Path, target_file: &Path) -> bool {
@@ -609,8 +712,12 @@ fn perform_uninstall(quiet: bool, purge: bool) -> Result<i32> {
     close_other_studio_instances(&exe_path)?;
     stop_running_runtime(&install_dir)?;
 
-    let data_dir = paths::data_directory()?;
-    check_restore_journal_empty(&data_dir)?;
+    let data_dir = paths::data_directory_existing()?;
+    if delete_user_data {
+        if let Some(ref dir) = data_dir {
+            check_restore_journal_empty(dir)?;
+        }
+    }
 
     let runtime_exe = install_dir.join("KRACK.Runtime.exe");
     let _ = startup_task::configure_startup_task(false, &runtime_exe);
@@ -618,33 +725,83 @@ fn perform_uninstall(quiet: bool, purge: bool) -> Result<i32> {
     remove_owned_shortcuts(&exe_path);
     remove_owned_registry(&install_dir);
 
+    let mut reboot_scheduled = false;
     for path in collect_safe_removal_paths(&install_dir, &manifest_files, &exe_path) {
-        if path.is_file() && fs::remove_file(&path).is_err() {
-            schedule_delete_on_reboot(&path);
+        if path.is_file() && !try_remove_file_force(&path) && schedule_delete_on_reboot(&path) {
+            reboot_scheduled = true;
         }
     }
 
-    // Schedule the currently executing Studio binary (and empty install folder) for removal.
-    schedule_delete_on_reboot(&exe_path);
+    // Move the executing Studio binary out to %TEMP% so an unelevated uninstall can
+    // remove install_dir right away without relying on Admin-only PendingFileRenameOperations.
+    let mut install_dir_removed = false;
     if dir_contains_only_file(&install_dir, &exe_path) {
-        schedule_delete_on_reboot(&install_dir);
+        if let Some(moved_exe) = try_move_out_to_temp(&exe_path, "uninst-exe") {
+            if schedule_delete_on_reboot(&moved_exe) {
+                reboot_scheduled = true;
+            }
+            install_dir_removed = fs::remove_dir(&install_dir).is_ok();
+            if !install_dir_removed && schedule_delete_on_reboot(&install_dir) {
+                reboot_scheduled = true;
+            }
+        } else {
+            if schedule_delete_on_reboot(&exe_path) {
+                reboot_scheduled = true;
+            }
+            if schedule_delete_on_reboot(&install_dir) {
+                reboot_scheduled = true;
+            }
+        }
+    } else if schedule_delete_on_reboot(&exe_path) {
+        reboot_scheduled = true;
     }
 
-    if delete_user_data {
-        purge_user_data_dir(&data_dir)?;
-    }
+    let purge_report = if delete_user_data {
+        if let Some(ref dir) = data_dir {
+            let report = purge_user_data_dir(dir)?;
+            if report.reboot_scheduled {
+                reboot_scheduled = true;
+            }
+            Some(report)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 
     if !quiet && !purge {
+        let locked_count = purge_report.as_ref().map_or(0, |r| r.locked_paths.len());
         let done_msg = if delete_user_data {
-            "KRACK and all data in %LOCALAPPDATA%\\KRACK have been uninstalled. The main executable finishes removing on restart."
+            if locked_count > 0 {
+                format!(
+                    "KRACK has been uninstalled.\n\n{locked_count} cached shell file(s) in %LOCALAPPDATA%\\KRACK are currently held open by Windows Explorer and can be deleted after signing out or restarting."
+                )
+            } else if reboot_scheduled {
+                "KRACK and all data in %LOCALAPPDATA%\\KRACK have been uninstalled. Remaining cleanup finishes on restart.".to_string()
+            } else if install_dir_removed {
+                "KRACK and all data in %LOCALAPPDATA%\\KRACK have been uninstalled.".to_string()
+            } else {
+                format!(
+                    "KRACK and all data in %LOCALAPPDATA%\\KRACK have been uninstalled.\n\nYou can remove the remaining executable folder manually: {}",
+                    install_dir.display()
+                )
+            }
+        } else if reboot_scheduled {
+            "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved. The main executable finishes removing on restart.".to_string()
+        } else if install_dir_removed {
+            "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved.".to_string()
         } else {
-            "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved. The main executable finishes removing on restart."
+            format!(
+                "KRACK has been uninstalled.\n\nYour library, playlists, widgets, and settings in %LOCALAPPDATA%\\KRACK were preserved.\nYou can remove the remaining executable folder manually: {}",
+                install_dir.display()
+            )
         };
-        show_msg(done_msg, MB_OK | MB_ICONINFORMATION);
+        show_msg(&done_msg, MB_OK | MB_ICONINFORMATION);
     }
     Ok(0)
 }
@@ -766,9 +923,22 @@ mod tests {
         assert!(purge_user_data_dir(&tmp).is_err());
         assert!(tmp.join("selection.json").exists());
 
-        // Succeeds once static-restore.json is empty.
+        // Must refuse purge when static-restore.json has an unexpected JSON primitive!
+        fs::write(tmp.join("static-restore.json"), b"\"pending\"").unwrap();
+        assert!(purge_user_data_dir(&tmp).is_err());
+        assert!(tmp.join("selection.json").exists());
+
+        // Succeeds even when nested files are marked read-only once static-restore.json is empty.
+        let nested = tmp.join("TapCache").join("ro-test.dll");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, b"stub").unwrap();
+        let nested_w = to_wide(&nested.to_string_lossy());
+        unsafe {
+            let _ = SetFileAttributesW(PCWSTR(nested_w.as_ptr()), FILE_ATTRIBUTE_READONLY);
+        }
         fs::write(tmp.join("static-restore.json"), b"[]").unwrap();
-        assert!(purge_user_data_dir(&tmp).is_ok());
+        let report = purge_user_data_dir(&tmp).unwrap();
+        assert!(report.locked_paths.is_empty());
         assert!(!tmp.exists());
     }
 }

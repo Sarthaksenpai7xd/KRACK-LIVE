@@ -128,6 +128,7 @@ fn main() -> std::process::ExitCode {
         eprintln!("KRACK: invalid offline media command arguments");
         return std::process::ExitCode::from(2);
     }
+    let _ = krack_win::paths::ensure_startup_migrations();
     match app::run(&args) {
         Ok(code) => std::process::ExitCode::from(code as u8),
         Err(error) => {

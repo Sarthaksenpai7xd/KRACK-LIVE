@@ -17,7 +17,7 @@ pub const CURRENT_WIDGETS_VERSION: u32 = 2;
 
 static DATA_DIRECTORY: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
 
-fn init_data_directory() -> Result<PathBuf> {
+fn resolve_local_krack_dir() -> Result<PathBuf> {
     // An unrelated MSIX host can redirect AppData writes into its private cache.
     // Logon is unpackaged and cannot see that restore state. This application
     // must never create a second, silently virtualized state store.
@@ -42,7 +42,16 @@ fn init_data_directory() -> Result<PathBuf> {
     require(size != 0 && size < buffer.len() as u32, "LOCALAPPDATA")?;
     buffer.truncate(size as usize);
     let local = PathBuf::from(String::from_utf16_lossy(&buffer));
-    let result = local.join("KRACK");
+    Ok(local.join("KRACK"))
+}
+
+pub fn data_directory_existing() -> Result<Option<PathBuf>> {
+    let dir = resolve_local_krack_dir()?;
+    Ok(dir.is_dir().then_some(dir))
+}
+
+fn init_data_directory() -> Result<PathBuf> {
+    let result = resolve_local_krack_dir()?;
     std::fs::create_dir_all(&result)
         .map_err(|_| win32_error("Restore directory", crate::error::last_error()))?;
     // Directories can resolve normally while new files are redirected. A
@@ -99,8 +108,39 @@ fn init_data_directory() -> Result<PathBuf> {
             "Restore directory is redirected; launch KRACK from Windows File Explorer",
         ));
     }
-    let _ = run_startup_migrations(&result);
     Ok(result)
+}
+
+pub fn ensure_startup_migrations() -> Result<bool> {
+    let dir = data_directory()?;
+    let mutex_name = to_wide("Local\\KRACK-Startup-Migrations");
+    let mutex = unsafe {
+        windows::Win32::System::Threading::CreateMutexW(
+            None,
+            false,
+            windows::core::PCWSTR(mutex_name.as_ptr()),
+        )
+    };
+    let mutex = OwnedHandle::new(hr(mutex, "migration mutex")?)
+        .ok_or_else(|| Error::new("migration mutex"))?;
+    let wait = unsafe {
+        windows::Win32::System::Threading::WaitForSingleObject(mutex.get(), 5000)
+    };
+    if wait != windows::Win32::Foundation::WAIT_OBJECT_0
+        && wait != windows::Win32::Foundation::WAIT_ABANDONED
+    {
+        return Err(Error::new("migration mutex timeout"));
+    }
+    struct Guard<'a>(&'a OwnedHandle);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::System::Threading::ReleaseMutex(self.0.get());
+            }
+        }
+    }
+    let _guard = Guard(&mutex);
+    run_startup_migrations(&dir)
 }
 
 fn default_work_width_dip() -> i32 {
@@ -216,19 +256,21 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
     let sel_path = dir.join("selection.json");
 
     let (mut cur_defaults, mut cur_widgets) = if state_path.is_file() {
-        match crate::fileio::read_json(&state_path, crate::fileio::MESSAGE_LIMIT) {
-            Ok(v) => (
-                v.get("defaults_version").and_then(Json::as_f64).unwrap_or(0.0) as u32,
-                v.get("widgets_version").and_then(Json::as_f64).unwrap_or(0.0) as u32,
-            ),
-            Err(_) => (0, 0),
-        }
+        let v = crate::fileio::read_json(&state_path, crate::fileio::MESSAGE_LIMIT)?;
+        (
+            v.get("defaults_version").and_then(Json::as_f64).unwrap_or(0.0) as u32,
+            v.get("widgets_version").and_then(Json::as_f64).unwrap_or(0.0) as u32,
+        )
     } else {
-        let sel_ver = crate::fileio::read_json(&sel_path, crate::fileio::MESSAGE_LIMIT)
-            .ok()
-            .and_then(|v| v.get("defaults_version").and_then(Json::as_f64))
-            .map(|n| n.max(0.0) as u32)
-            .unwrap_or(0);
+        let sel_ver = if sel_path.is_file() {
+            crate::fileio::read_json(&sel_path, crate::fileio::MESSAGE_LIMIT)
+                .ok()
+                .and_then(|v| v.get("defaults_version").and_then(Json::as_f64))
+                .map(|n| n.max(0.0) as u32)
+                .unwrap_or(0)
+        } else {
+            0
+        };
         (sel_ver, 0)
     };
 
@@ -239,8 +281,8 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
     if cur_defaults < CURRENT_DEFAULTS_VERSION {
         cleanup_obsolete_prerelease_files(dir);
         if sel_path.is_file() {
-            if let Ok(Json::Object(mut sel_map)) =
-                crate::fileio::read_json(&sel_path, crate::fileio::MESSAGE_LIMIT)
+            if let Json::Object(mut sel_map) =
+                crate::fileio::read_json(&sel_path, crate::fileio::MESSAGE_LIMIT)?
             {
                 let mut sel_changed = false;
                 for stale in ["rainmeter_skins", "starter_pack", "wheel_preset"] {
@@ -257,7 +299,7 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
                     sel_changed = true;
                 }
                 if sel_changed {
-                    let _ = crate::fileio::write_json(&sel_path, &Json::Object(sel_map));
+                    crate::fileio::write_json(&sel_path, &Json::Object(sel_map))?;
                 }
             }
         }
@@ -267,8 +309,8 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
     if cur_widgets < CURRENT_WIDGETS_VERSION {
         let wgt_path = dir.join("widgets.json");
         if wgt_path.is_file() {
-            if let Ok(Json::Object(mut wmap)) =
-                crate::fileio::read_json(&wgt_path, crate::fileio::MESSAGE_LIMIT)
+            if let Json::Object(mut wmap) =
+                crate::fileio::read_json(&wgt_path, crate::fileio::MESSAGE_LIMIT)?
             {
                 let mut w_changed = false;
                 for stale in ["rainmeter_enabled", "starter_pack"] {
@@ -282,14 +324,14 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
                     }
                 }
                 if w_changed {
-                    let _ = crate::fileio::write_json(&wgt_path, &Json::Object(wmap));
+                    crate::fileio::write_json(&wgt_path, &Json::Object(wmap))?;
                 }
             }
         }
         let presets_path = dir.join("widget-presets.json");
         if presets_path.is_file() {
-            if let Ok(Json::Object(mut pmap)) =
-                crate::fileio::read_json(&presets_path, crate::fileio::MESSAGE_LIMIT)
+            if let Json::Object(mut pmap) =
+                crate::fileio::read_json(&presets_path, crate::fileio::MESSAGE_LIMIT)?
             {
                 let mut p_changed = false;
                 if let Some(Json::Array(ref mut presets)) = pmap.get_mut("presets") {
@@ -302,7 +344,7 @@ pub fn run_startup_migrations_with_width(dir: &Path, work_w: i32) -> Result<bool
                     }
                 }
                 if p_changed {
-                    let _ = crate::fileio::write_json(&presets_path, &Json::Object(pmap));
+                    crate::fileio::write_json(&presets_path, &Json::Object(pmap))?;
                 }
             }
         }
@@ -547,6 +589,10 @@ mod tests {
 
         // Second run is strictly idempotent (no-op).
         assert!(!run_startup_migrations_with_width(&root, 1920).unwrap());
+
+        // Corrupt migration-state.json fails cleanly instead of resetting to (0, 0).
+        std::fs::write(root.join("migration-state.json"), b"{corrupt").unwrap();
+        assert!(run_startup_migrations_with_width(&root, 1920).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }

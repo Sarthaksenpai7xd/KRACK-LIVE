@@ -23,8 +23,12 @@ jobs:
       - name: Resolve and verify release version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
           if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Tag '$tag' must match vMAJOR.MINOR.PATCH" }
           $tagVer = $Matches[1]
           $cargoToml = Get-Content -LiteralPath Cargo.toml -Raw
@@ -44,8 +48,10 @@ jobs:
         run: ./tools/krack/build-release.ps1
       - name: Package, build Setup Wizard & generate SHA256SUMS.txt
         shell: pwsh
+        env:
+          PKG_VER: ${{ steps.ver.outputs.version }}
         run: |
-          $ver = '${{ steps.ver.outputs.version }}'
+          $ver = $env:PKG_VER
           $out = "$env:GITHUB_WORKSPACE/target/release-pkg"
           ./tools/krack/package-rust.ps1 -BinaryDirectory target/release -Destination "$out/KRACK-$ver" -Version $ver
           $zip = Join-Path $out "KRACK-$ver-windows-x64.zip"

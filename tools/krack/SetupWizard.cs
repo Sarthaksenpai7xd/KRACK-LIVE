@@ -1846,7 +1846,23 @@ internal sealed class SetupWizard : Form
 
     static void VerifyWritableDirectory(string path)
     {
+        string existing = path;
+        while (!string.IsNullOrEmpty(existing) && !Directory.Exists(existing)) {
+            string parent = Path.GetDirectoryName(existing);
+            if (string.Equals(parent, existing, StringComparison.OrdinalIgnoreCase)) break;
+            existing = parent;
+        }
+        if (!string.IsNullOrEmpty(existing) && Directory.Exists(existing)) {
+            var info = new DirectoryInfo(existing);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0) {
+                throw new IOException("Redirected directory detected; choose a standard local directory: " + existing);
+            }
+        }
         Directory.CreateDirectory(path);
+        var targetInfo = new DirectoryInfo(path);
+        if ((targetInfo.Attributes & FileAttributes.ReparsePoint) != 0) {
+            throw new IOException("Redirected directory detected; choose a standard local directory: " + path);
+        }
         string probe = Path.Combine(path, ".lite-install-write-" + Guid.NewGuid().ToString("N"));
         try {
             File.WriteAllText(probe, "");
@@ -2045,8 +2061,15 @@ internal sealed class SetupWizard : Form
     {
         string tmp = destPath + "." + Process.GetCurrentProcess().Id + ".pending";
         File.WriteAllText(tmp, content, new UTF8Encoding(false));
-        File.Copy(tmp, destPath, true);
-        File.Delete(tmp);
+        try {
+            if (File.Exists(destPath)) {
+                File.Replace(tmp, destPath, null, true);
+            } else {
+                File.Move(tmp, destPath);
+            }
+        } finally {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 
     static Dictionary<string, object> VerifyZipArchive(ZipArchive zip, out string prefix)
@@ -2194,16 +2217,25 @@ internal sealed class SetupWizard : Form
         try {
             object parsed = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(journal));
             var arr = parsed as object[];
-            if (arr != null && arr.Length > 0) {
-                throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+            if (arr != null) {
+                if (arr.Length > 0) {
+                    throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+                }
+                return;
             }
             var dict = parsed as Dictionary<string, object>;
-            if (dict != null && dict.Count > 0) {
-                throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+            if (dict != null) {
+                if (dict.Count > 0) {
+                    throw new InvalidOperationException("Reconnect displays and complete Restore before running a clean install.");
+                }
+                return;
             }
+            throw new InvalidOperationException("static-restore.json has an unexpected format; restore displays and verify it before running a clean install.");
         } catch (InvalidOperationException) {
             throw;
-        } catch { }
+        } catch (Exception ex) {
+            throw new InvalidOperationException("static-restore.json could not be read; restore displays and verify it before running a clean install.", ex);
+        }
     }
 
     static void ClearAppDataForCleanInstall(string storeDir)
