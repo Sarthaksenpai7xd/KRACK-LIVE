@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.0 — Dynamic Island Overhaul, 4K Wallpapers, `#1–#17` Widgets & Win11 Context Menus
+
+- **Dynamic Island Overhaul (`krack-win/src/top_bar.rs`, `krack-ui/src/render.rs`):**
+  - Returned `IslandState::Idle` instead of `IslandState::Hidden` when no content is active so the idle pill and `Edge` (`auto-reveal`) mode render properly.
+  - Raised `AUTO_REVEAL_STRIP_H_DIP` to `12.0`, bumped the Edge pill indicator alpha (`0.28 → 0.38`), and enabled hover/click reveal on the Edge strip even while idle.
+  - Removed the `external_app_active` hide check so the Island hides automatically on fullscreen apps (`hidden_for_fs`) or user-listed `hide_apps` rather than whenever a normal window has focus.
+  - Hidden the `"Hover or click top center to glide open"` preview caption while the expanded preview card is shown to fix text overlap.
+- **4K (`3840×2160`) Wallpaper Support (`krack-media`, `krack-core`, `krack-runtime`):**
+  - Raised `video_within_live_budget`, `adaptive` `Quality` / `Modern lvl == 0` swapchain caps, `optimizer` non-efficient tier, and `preloader::read_still` to `3840×2160` (`4K`) and removed the terminal `"4k"` rejection in `controller.rs`.
+- **Sequential Widget Numbering (`krack-core/src/widgets.rs`, `krack-win/src/widget_providers_v4.rs`):**
+  - Renumbered the 17 curated desktop widgets sequentially (`#1`–`#17`), preserving every `slug` unchanged for upgrade-safe `widgets.json` configs.
+- **Win11 File Explorer & Desktop Modern Context Menus (`TAP_SHARED_VERSION = 55`):**
+  - Added `ContextMenuControl` and `ContextMenuBorder` classification in `crates/krack-taskbar-tap/src/explorer.rs` for `MenuFlyoutPresenter`, `CommandBarFlyoutCommandBar`, `PopupBorder`, `OverflowPopupBackground`, `MenuFlyoutBorder`, `CommandBarFlyoutBackground`, and flyout-parented `BackgroundBorder` nodes, with legible translucent fills (`explorer_context_menu_colors`) and rounded corners even when Explorer opacity is `0%`.
+
 ## 2.1.0 — Security Hardening, Uninstall/TAP Reliability & Dead-Code Cleanup
 
 - **CI, Packaging & Installer Safety:**
