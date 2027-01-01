@@ -2,7 +2,7 @@ param(
     [string]$BinaryDirectory='target\release',
     [string]$SignedDirectory='',
     [Parameter(Mandatory=$true)][string]$Destination,
-    [string]$Version='1.1.1',
+    [string]$Version='2.1.0',
     [string]$ScreenshotDirectory='',
     [string]$ReportFile=''
 )
@@ -43,7 +43,7 @@ foreach($name in @('KRACK.exe','KRACK.Runtime.exe','KRACK.TaskbarTap.dll')){
     $info=(Get-Item (Join-Path $out $name)).VersionInfo
     if($info.ProductVersion -ne $Version){throw "$name version '$($info.ProductVersion)' does not match $Version"}
 }
-$forbidden=@(Get-ChildItem -LiteralPath $out -File | Where-Object {($_.Extension -iin @('.pdb','.lib','.exp','.cmd','.bat','.ps1','.vbs','.js','.hta')) -or ($_.Extension -ieq '.dll' -and $_.Name -ine 'KRACK.TaskbarTap.dll')})
+$forbidden=@(Get-ChildItem -LiteralPath $out -File -Recurse | Where-Object {($_.Extension -iin @('.pdb','.lib','.exp','.cmd','.bat','.ps1','.vbs','.js','.hta')) -or ($_.Extension -ieq '.dll' -and $_.Name -ine 'KRACK.TaskbarTap.dll')})
 if($forbidden.Count){throw "Forbidden script, development, or redistributable payload present: $($forbidden.Name -join ', ')"}
 $identity=[ordered]@{
     product='KRACK'

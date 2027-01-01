@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.0 — Security Hardening, Uninstall/TAP Reliability & Dead-Code Cleanup
+
+- **CI, Packaging & Installer Safety:**
+  - Passed workflow inputs and versions via `env:` variables in `.github/workflows/release.yml` instead of inline PowerShell `${{ ... }}` interpolation.
+  - Enforced strict semver and safe root validation before `SetupWizard.cs` token substitution (`tools/krack/build-setup.ps1`) and made forbidden-file scanning recursive (`tools/krack/package-rust.ps1`).
+  - Hardened `SetupWizard.cs` to fail closed on unreadable `static-restore.json`, check reparse points on custom install paths, and use atomic `File.Replace` / `File.Move` in `WriteAtomicUtf8`.
+- **Uninstall & Startup Migrations (`os error 5` Fix):**
+  - Updated `krack-win/src/uninstall.rs` so `purge_user_data_dir` clears read-only attributes via `SetFileAttributesW`, retries transient locks, moves locked `TapCache` / `WebView2Data` files to `%TEMP%`, handles remaining explorer-held DLL locks without half-uninstalled aborts, checks `MoveFileExW` return values before promising reboot cleanup, and moves the running `KRACK.exe` out to `%TEMP%` so unelevated install folders clean up cleanly.
+  - Moved `ensure_startup_migrations()` (`krack-win/src/paths.rs`) out of `data_directory()` into explicit app/runtime launch paths protected by `Local\KRACK-Startup-Migrations`, stopped silently swallowing write failures or resetting corrupt `migration-state.json`, and added `data_directory_existing()` for uninstall.
+- **WebView2 & URL Fetch Security:**
+  - Isolated local `.html` wallpapers into `WebHost\LocalFile` with `COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS` and cleared virtual host mappings when switching modes (`krack-win/src/webview.rs`).
+  - Passed WebView2 autoplay flags via `ICoreWebView2EnvironmentOptions` without mutating process env vars concurrently or disabling `msSmartScreenProtection`.
+  - Blocked loopback, private, link-local, `.localhost`/`.local`/`.internal`, non-443 ports, and HTTP redirects (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`) in `fetch_https_bytes` / `parse_https_fetch_url` (`krack-win/src/updates.rs`).
+- **Explorer TAP & Shell Reliability (`TAP_SHARED_VERSION = 54`):**
+  - Added `SharedAddrGuard` reader refcounting + wait barrier around `EXPLORER_SHARED_ADDR` unmap and atomic IAT slot updates in `crates/krack-taskbar-tap/src/explorer.rs`, plus `stride > 0 && stride >= w_px` bounds checking in `hook_ext_text_out`.
+  - Made `WM_INITMENUPOPUP` / `WM_ENTERMENULOOP` reachable in `tray_subclass_proc`, cleared `applied_sig` on Smooth tray capsule toggle, keyed `build_smooth_backdrop_brush` factories by compositor pointer (`lib.rs`), cleared effect factories on `shell_panels.rs` cleanup, and added an odd/even seqlock on `TapBarMetricsSlot` (`taskbar.rs`).
+- **Runtime, Audio, UI & Widgets:**
+  - Fixed `WM_QUERYENDSESSION` / cancelled `WM_ENDSESSION` (`controller.rs`), deleted redundant `playlists::save_playlists` writes, signaled `swap_done` on session teardown, aborted swaps cleanly if `release_gpu` stays busy (`session.rs`), and restarted stopped audio workers with a 3 s cooldown (`audio.rs`).
+  - Merged desktop `scale_pct`, `locked`, and `param` updates in Studio (`app.rs`), backed up corrupt desktop/widget JSON files instead of silently overwriting, and checked `ok == false` on all 6 `*-restore` IPC actions.
+  - Isolated multi-instance `weather_card`, `github_heatmap`, and `process_monitor` widgets (`widgets.rs`, `widget_providers_v4.rs`), and removed ~1,800 lines of retired-widget dead code across `krack-core/src/widgets.rs`, `krack-win/src/widget_providers.rs`, and `shell_icons.rs`.
+
 ## 1.1.1 — System Tray Overflow & Right-Click Menu Fixes
 
 - **System Tray Overflow (`TAP_SHARED_VERSION = 52`):** Kept `Grid#OverflowRootGrid` and `TopLevelWindowForOverflowXamlIsland` transparent with zero border, and targeted the actual inner rounded card `Border#OverflowFlyoutBackgroundBorder` directly with the active taskbar `create_fill_brush` finish and crisp rim (`03a0d41`).

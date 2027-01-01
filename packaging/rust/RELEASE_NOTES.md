@@ -1,17 +1,20 @@
-# KRACK 1.1.1 — Release Notes
+# KRACK 2.1.0 — Release Notes
 
-Fixes Windows 11 system tray overflow and taskbar right-click `MenuFlyout`
-styling so glass, blur, acrylic, clear, and obsidian themes apply cleanly to the
-rounded popup cards with zero outer grey or black box.
+Hardening, reliability, and cleanup release fixing uninstall lock errors (`os error 5`),
+WebView2 & URL security, Explorer TAP thread-safety, runtime shutdown handling, and
+removing ~1,800 lines of retired-widget dead code.
 
-## What Is Fixed
+## Highlights
 
-- **System Tray Overflow (`TAP_SHARED_VERSION = 52`):** Kept `Grid#OverflowRootGrid` and `TopLevelWindowForOverflowXamlIsland` transparent with zero border, and targeted the actual inner rounded card `Border#OverflowFlyoutBackgroundBorder` directly with the active taskbar `create_fill_brush` finish + crisp rim.
-- **Taskbar Right-Click `MenuFlyout` (`TAP_SHARED_VERSION = 53`):** Added `MenuFlyoutPresenter` to the visual-tree subtree walk so its inner `Border` is always found, and kept `Xaml_WindowedPopupClass` clear (`DWMSBT_NONE` + `DWMWCP_DONOTROUND` + `SWCA(2, 2, 0)`) to remove the double-backdrop slab behind rounded XAML menus.
+- **Uninstall & Setup Safety:** Best-effort purge clears read-only attributes, moves locked `TapCache` / `WebView2` files aside, avoids half-uninstalled aborts, supports unelevated install-folder cleanup, and fixes atomic writes & fail-closed restore-journal checks in `SetupWizard.cs`.
+- **WebView2 & SSRF Hardening:** Isolates local HTML wallpapers in `WebHost\LocalFile` with `DENY_CORS`, clears stale virtual host mappings, preserves SmartScreen via `ICoreWebView2EnvironmentOptions`, and blocks private/loopback/link-local hosts + redirects in `fetch_https_bytes`.
+- **CI & Packaging:** Eliminates GitHub Actions PowerShell interpolation and Setup Wizard template injection risks, plus recursive archive checks in `package-rust.ps1`.
+- **Explorer TAP & Runtime Reliability (`TAP_SHARED_VERSION = 54`):** Guards `EXPLORER_SHARED_ADDR` unmap and `stride`, routes tray `WM_INITMENUPOPUP`/`WM_ENTERMENULOOP`, invalidates Smooth tray toggle, protects `TapBarMetricsSlot` with a seqlock, handles cancelled `WM_QUERYENDSESSION`/`WM_ENDSESSION`, completes `swap_media` signaling, and restarts failed audio workers after device switches.
+- **Widgets, Config & Lean Cleanup:** Syncs desktop `scale_pct`/`locked`/`param` back into Studio, isolates multi-instance weather/GitHub/process widgets, backs up corrupt JSON configs, and drops ~1,800 lines of dead retired-widget code.
 
 ## What Is Included
 
 - `KRACK.exe` — Minimalist `#0B0B0B` Direct2D studio app with `--uninstall`. Exits completely (`0 MB`) when closed.
 - `KRACK.Runtime.exe` — Headless live wallpaper, Dynamic Island, Taskbar/Start/Explorer/Panels & Widgets runtime.
-- `KRACK.TaskbarTap.dll` — Windows 11 Explorer XAML visual helper (`v53`).
-- `KRACK-1.1.1-Setup.exe` — Per-user monochrome Setup Wizard embedding the SHA-256 verified script-free portable package.
+- `KRACK.TaskbarTap.dll` — Windows 11 Explorer XAML visual helper (`v54`).
+- `KRACK-2.1.0-Setup.exe` — Per-user monochrome Setup Wizard embedding the SHA-256 verified script-free portable package.
