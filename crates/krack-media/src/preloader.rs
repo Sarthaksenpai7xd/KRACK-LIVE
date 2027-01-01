@@ -316,7 +316,7 @@ fn preloader_worker(shared: Arc<PreloaderShared>) {
 }
 
 fn preload_image(path: &Path, remaining_budget: usize) -> Option<(PreloadedAsset, usize)> {
-    let still = krack_win::imaging::read_still(path, 2560, 1440).ok()?;
+    let still = krack_win::imaging::read_still(path, 3840, 2160).ok()?;
     let ram_bytes = still.pixels.len();
     if ram_bytes > remaining_budget {
         return warm_file_os_cache(path);

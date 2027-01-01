@@ -139,7 +139,7 @@ pub fn optimizer_target_for_tier(
         horizontal = uniform;
         vertical = uniform;
     }
-    // Cap optimized output to 1440p/2K (or lower per tier for efficient).
+    // Cap optimized output to 4K (or lower per tier for efficient).
     let (cap_w, cap_h) = if efficient {
         if h > w {
             (tier_cap_h, tier_cap_w)
@@ -147,9 +147,9 @@ pub fn optimizer_target_for_tier(
             (tier_cap_w, tier_cap_h)
         }
     } else if h > w {
-        (1440, 2560)
+        (2160, 3840)
     } else {
-        (2560, 1440)
+        (3840, 2160)
     };
     let source_cap = ratio_min(display_ratio(w, cap_w), display_ratio(h, cap_h));
     horizontal = ratio_min(horizontal, source_cap);

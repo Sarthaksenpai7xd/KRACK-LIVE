@@ -222,11 +222,11 @@ pub fn rotation_supported(value: Option<u32>) -> bool {
     value.is_none_or(|value| matches!(value, 0 | 90 | 180 | 270))
 }
 
-/// Caps live playback at 1440p / 2K (landscape or portrait) so heavy 4K/8K streams cannot exhaust VRAM.
+/// Caps live playback at 4K (3840x2160, landscape or portrait) so heavy 8K streams cannot exhaust VRAM.
 pub fn video_within_live_budget(width: u32, height: u32) -> bool {
     let long = width.max(height);
     let short = width.min(height);
-    short > 0 && long <= 2560 && short <= 1440 && u64::from(width) * u64::from(height) <= 2560 * 1440
+    short > 0 && long <= 3840 && short <= 2160 && u64::from(width) * u64::from(height) <= 3840 * 2160
 }
 
 pub fn rejection(media_type: &windows::Win32::Media::MediaFoundation::IMFMediaType) -> Result<()> {
@@ -247,7 +247,7 @@ pub fn rejection(media_type: &windows::Win32::Media::MediaFoundation::IMFMediaTy
         || !video_within_live_budget(width, height)
     {
         return Err(Error::new(
-            "Video exceeds 1440p (2K) maximum pixel budget; optimize to 1080p/1440p",
+            "Video exceeds 4K (3840x2160) maximum pixel budget; optimize to 1080p/1440p",
         ));
     }
     if let Ok((numerator, denominator)) = mf_ratio(media_type, &MF_MT_FRAME_RATE) {
@@ -561,12 +561,14 @@ mod tests {
     }
 
     #[test]
-    fn live_budget_caps_at_1440p_2k() {
+    fn live_budget_caps_at_4k() {
         assert!(super::video_within_live_budget(1920, 1080));
         assert!(super::video_within_live_budget(2048, 1080));
         assert!(super::video_within_live_budget(2560, 1440));
         assert!(super::video_within_live_budget(1440, 2560));
-        assert!(!super::video_within_live_budget(3840, 2160));
+        assert!(super::video_within_live_budget(3840, 2160));
+        assert!(super::video_within_live_budget(2160, 3840));
+        assert!(!super::video_within_live_budget(4096, 2304));
         assert!(!super::video_within_live_budget(0, 1080));
     }
 

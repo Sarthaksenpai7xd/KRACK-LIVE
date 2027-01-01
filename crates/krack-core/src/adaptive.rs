@@ -124,10 +124,12 @@ pub fn compute_adaptive_profile(
         governor_level.min(3)
     };
     let (render_scale_pct, max_swapchain_size) = match mode {
-        AdaptiveMode::Quality => (100, (2560, 1440)),
+        AdaptiveMode::Quality => (100, (3840, 2160)),
         AdaptiveMode::Auto => match tier {
             HardwareTier::Modern => {
-                if lvl <= 1 {
+                if lvl == 0 {
+                    (100, (3840, 2160))
+                } else if lvl == 1 {
                     (100, (2560, 1440))
                 } else if lvl == 2 {
                     (85, (1920, 1080))
@@ -444,7 +446,7 @@ mod tests {
     fn compute_adaptive_profile_respects_tiers_modes_and_governor() {
         let m0 = compute_adaptive_profile(HardwareTier::Modern, AdaptiveMode::Auto, 0, false);
         assert_eq!(m0.render_scale_pct, 100);
-        assert_eq!(m0.max_swapchain_size, (2560, 1440));
+        assert_eq!(m0.max_swapchain_size, (3840, 2160));
         assert_eq!(m0.adaptive_fps_cap, 0);
         assert!(m0.allow_crossfade);
         assert_eq!(m0.partial_occlusion_pct, 100);
@@ -483,7 +485,7 @@ mod tests {
         let q = compute_adaptive_profile(HardwareTier::Legacy, AdaptiveMode::Quality, 3, true);
         assert_eq!(q.governor_level, 0);
         assert_eq!(q.render_scale_pct, 100);
-        assert_eq!(q.max_swapchain_size, (2560, 1440));
+        assert_eq!(q.max_swapchain_size, (3840, 2160));
         assert_eq!(q.adaptive_fps_cap, 0);
         assert_eq!(q.partial_occlusion_pct, 100);
         assert_eq!(q.hud_min_refresh_ms, 0);

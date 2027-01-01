@@ -472,7 +472,7 @@ fn optimizer_sizing_matches_display_and_fit() {
     let plan = optimizer_target(
         3840, 2160, 60, 1, 48_000_000, 3440, 1440, 60.0, "balanced", "fill",
     );
-    assert_eq!((plan.width, plan.height), (2560, 1440));
+    assert_eq!((plan.width, plan.height), (3440, 1936));
     let plan = optimizer_target(
         3840, 2160, 60, 1, 48_000_000, 3440, 1440, 60.0, "balanced", "fit",
     );
@@ -480,7 +480,7 @@ fn optimizer_sizing_matches_display_and_fit() {
     let plan = optimizer_target(
         3840, 2160, 60, 1, 48_000_000, 3440, 1440, 60.0, "balanced", "stretch",
     );
-    assert_eq!((plan.width, plan.height), (2560, 1440));
+    assert_eq!((plan.width, plan.height), (3440, 1440));
     let plan = optimizer_target(
         1280, 720, 30, 1, 4_000_000, 3440, 1440, 60.0, "balanced", "fill",
     );
@@ -491,7 +491,7 @@ fn optimizer_sizing_matches_display_and_fit() {
     assert_eq!((plan.width, plan.height), (2560, 1440));
     assert_eq!(
         optimizer_target(3840, 2160, 60, 1, 48_000_000, 0, 0, 60.0, "balanced", "fill").width,
-        2560
+        3840
     );
     let fps = |n: u32, d: u32, preset: &str, refresh: f64| {
         let target = optimizer_target(

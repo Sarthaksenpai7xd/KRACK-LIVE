@@ -3759,7 +3759,6 @@ impl Controller {
             || lower.contains("10-bit")
             || lower.contains("bt.2020")
             || lower.contains("interlaced")
-            || lower.contains("4k")
             || lower.contains("codec")
             || lower.contains("unsupported decoded format")
             || lower.contains("unsupported format")
@@ -6110,7 +6109,7 @@ impl Controller {
         value.set("memory_attribution", attribution);
         value.set(
             "limitations",
-            "guarded beta: detected raised Progman or classic WorkerW, at most two unambiguous SDR outputs, <=1440p (2K) pixel budget each, independent saved assignments; no cross-adapter surface sharing; physical multi-monitor qualification remains a release gate",
+            "guarded beta: detected raised Progman or classic WorkerW, at most two unambiguous SDR outputs, <=4K (3840x2160) pixel budget each, independent saved assignments; no cross-adapter surface sharing; physical multi-monitor qualification remains a release gate",
         );
         value.set("hibernated", self.hibernated);
         value.set("hibernated_count", self.hibernated_count as f64);
