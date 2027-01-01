@@ -114,7 +114,7 @@ const TOP_BAR_CLASS: &str = "KRACK.TopBar";
 const CANVAS_W_DIP: f32 = 740.0;
 const CANVAS_H_DIP: f32 = 312.0;
 const AUTO_REVEAL_STRIP_W_DIP: f32 = 280.0;
-const AUTO_REVEAL_STRIP_H_DIP: f32 = 8.0;
+const AUTO_REVEAL_STRIP_H_DIP: f32 = 12.0;
 const CONCAVE_EAR_DIP: f32 = 17.0;
 const MAX_SHELF_ITEMS: usize = 12;
 const MAX_VISIBLE_SHELF: usize = 5;
@@ -1686,8 +1686,7 @@ impl TopBarController {
     }
 
     fn effectively_hidden(&self) -> bool {
-        self.hidden_for_fs
-            || ((self.hidden_for_app || self.external_app_active) && !self.hotkey_open)
+        self.hidden_for_fs || (self.hidden_for_app && !self.hotkey_open)
     }
 
     fn has_active_media_content(&self) -> bool {
@@ -1697,6 +1696,7 @@ impl TopBarController {
             && !self.media_info.title.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn has_active_content(&self) -> bool {
         self.expanded
             || self.pinned
@@ -1766,10 +1766,10 @@ impl TopBarController {
         let next_ext = is_external_foreground_app(exe_name);
         let next_repo = exe_name
             .is_some_and(|exe| top_bar_app_matches(&self.settings.reposition_apps, exe));
-        if next_hide != self.hidden_for_app || next_ext != self.external_app_active {
+        self.external_app_active = next_ext;
+        if next_hide != self.hidden_for_app {
             self.hidden_for_app = next_hide;
-            self.external_app_active = next_ext;
-            if (next_hide || next_ext) && !self.hotkey_open {
+            if next_hide && !self.hotkey_open {
                 self.expanded = false;
                 self.pinned = false;
                 self.pointer_inside = false;
@@ -2045,7 +2045,7 @@ impl TopBarController {
     }
 
     fn desired_island_state(&self) -> IslandState {
-        if self.effectively_hidden() || !self.has_active_content() {
+        if self.effectively_hidden() {
             return IslandState::Hidden;
         }
         if self.expanded || self.pinned || self.hotkey_open {
@@ -2069,7 +2069,7 @@ impl TopBarController {
         if self.has_active_media_content() {
             return IslandState::Media;
         }
-        IslandState::Hidden
+        IslandState::Idle
     }
 
     fn is_notch_mode(&self) -> bool {
@@ -2568,9 +2568,9 @@ impl TopBarController {
 
         let mut any_bar_fs_changed = false;
         let mut hidden_monitors: Vec<isize> = Vec::new();
-        let hide_for_app_now =
-            (self.hidden_for_app || self.external_app_active) && !self.hotkey_open;
-        let hide_for_inactive = self.last_island_state == IslandState::Hidden
+        let hide_for_app_now = self.hidden_for_app && !self.hotkey_open;
+        let hide_for_inactive = self.settings.mode != "auto-reveal"
+            && self.last_island_state == IslandState::Hidden
             && self.spring_alpha.val <= 0.04
             && !self.is_animating();
         for bar in &mut self.bars {
@@ -2988,9 +2988,7 @@ impl TopBarController {
         for ev in events {
             match ev {
                 BarEvent::MouseMove(mon, raw_px, raw_py) => {
-                    if self.effectively_hidden()
-                        || (!self.has_active_content() && self.dragging.is_none())
-                    {
+                    if self.effectively_hidden() {
                         continue;
                     }
                     let canvas_w = self
@@ -3226,6 +3224,18 @@ impl TopBarController {
                         continue;
                     }
                     let zone = self.hit_test(mon, px, py);
+                    let edge_strip_click = self.settings.mode == "auto-reveal"
+                        && !self.expanded
+                        && if self.bottom_anchored {
+                            py >= CANVAS_H_DIP - AUTO_REVEAL_STRIP_H_DIP - 6.0
+                        } else {
+                            py <= AUTO_REVEAL_STRIP_H_DIP + 6.0
+                        };
+                    if edge_strip_click && matches!(zone, HitZone::None | HitZone::ExpandToggle) {
+                        self.collapsed_by_click = false;
+                        self.open_expanded(now);
+                        continue;
+                    }
                     match zone {
                         HitZone::ExpandToggle => {
                             if !self.expanded {
@@ -3948,9 +3958,10 @@ impl TopBarController {
         };
         let round_stroke = self.cached_round_stroke.as_ref();
         let auto_hidden = self.effectively_hidden()
-            || !self.has_active_content() && !self.is_animating()
-            || (self.last_island_state == IslandState::Hidden && self.spring_alpha.val <= 0.04)
-            || (self.settings.mode == "auto-reveal" && self.spring_alpha.val < 0.08);
+            || (self.settings.mode != "auto-reveal"
+                && self.last_island_state == IslandState::Hidden
+                && self.spring_alpha.val <= 0.04
+                && !self.is_animating());
         let wants_backdrop = matches!(self.settings.surface.as_str(), "glass" | "adaptive" | "clear");
 
         let mut new_hits: Vec<(isize, Frect, HitZone)> = Vec::new();
@@ -5589,7 +5600,7 @@ fn paint_living_notch_rt(
             );
             if ctx.state == IslandState::Hidden {
                 let gx = (CANVAS_W_DIP - 44.0) * 0.5;
-                brush.SetColor(&mono(255, 0.28));
+                brush.SetColor(&mono(255, 0.38));
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F { left: gx, top: bar_top, right: gx + 44.0, bottom: bar_bot },
@@ -7830,18 +7841,18 @@ mod tests {
     }
 
     #[test]
-    fn island_appears_only_while_own_content_is_active() {
+    fn island_shows_idle_and_reveals_on_edge_even_when_idle() {
         let mut ctrl = TopBarController::new();
         ctrl.settings.enabled = true;
         ctrl.settings.mode = "island".into();
         ctrl.sync_island_targets(true);
 
-        // No active media, timer, OSD, toast, or expanded state -> completely hidden.
+        // Dynamic idle state shows cleanly when no media/timer/OSD is active.
         assert!(!ctrl.has_active_content());
-        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
-        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(true));
 
-        // Active media appears -> Media state becomes visible.
+        // Active media upgrades to Media state and returns to Idle when stopped.
         ctrl.settings.show_media = true;
         ctrl.media_info.playing = true;
         ctrl.media_info.active = true;
@@ -7849,61 +7860,64 @@ mod tests {
         ctrl.sync_island_targets(true);
         assert!(ctrl.has_active_content());
         assert_eq!(ctrl.desired_island_state(), IslandState::Media);
-        assert_eq!(ctrl.status_json().bool_field("visible"), Some(true));
 
-        // When playback stops under media_only_when_playing=true, Island hides again.
         ctrl.media_info.playing = false;
         ctrl.sync_island_targets(true);
-        assert!(!ctrl.has_active_content());
-        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
-        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
+        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
 
-        // Active focus timer shows Timer state and hides again once cleared.
+        // Edge (auto-reveal) stays hidden until hovered/clicked, then shows Idle or Expanded.
+        ctrl.settings.mode = "auto-reveal".into();
+        ctrl.pointer_inside = false;
+        ctrl.auto_reveal_peek_until = None;
+        ctrl.sync_island_targets(true);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        push_event(BarEvent::MouseDown(0, CANVAS_W_DIP * 0.5, 4.0, false));
+        let _ = ctrl.tick(&[]);
+        assert!(ctrl.expanded);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Expanded);
+
+        // Active focus timer shows Timer state in non-edge modes.
+        ctrl.settings.mode = "island".into();
+        ctrl.expanded = false;
         ctrl.start_focus_timer(15);
         ctrl.sync_island_targets(true);
         assert_eq!(ctrl.desired_island_state(), IslandState::Timer);
         ctrl.timer_end = None;
         ctrl.timer_paused_rem = None;
         ctrl.sync_island_targets(true);
-        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
     }
 
     #[test]
-    fn island_does_not_appear_on_scroll_or_external_apps_like_brave() {
+    fn island_ignores_scroll_osd_and_hides_only_for_fullscreen_or_hide_apps() {
         let mut ctrl = TopBarController::new();
         ctrl.settings.enabled = true;
         ctrl.settings.mode = "island".into();
         ctrl.settings.show_media = true;
         ctrl.settings.show_volume = true;
+        ctrl.settings.hide_apps = vec!["notepad.exe".into()];
         ctrl.sync_island_targets(true);
 
-        // 1. Mouse wheel scrolling while collapsed/idle must never pop OSD or reveal the Island.
+        // Mouse wheel scrolling while collapsed/idle must never pop OSD.
         push_event(BarEvent::MouseWheel(0, 120, false));
         push_event(BarEvent::MouseWheel(0, -120, true));
         let _ = ctrl.tick(&[]);
         assert!(ctrl.osd.is_none(), "scroll wheel must not pop OSD");
-        assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
 
-        // 2. Active media shows when focused on Desktop (`explorer.exe`),
-        //    and hides immediately when switching to an external app (`brave.exe`).
-        ctrl.media_info.playing = true;
-        ctrl.media_info.active = true;
-        ctrl.media_info.title = "Track".into();
-        ctrl.set_foreground_app(Some("explorer.exe"));
-        ctrl.sync_island_targets(true);
-        assert_eq!(ctrl.desired_island_state(), IslandState::Media);
-
+        // Normal windowed apps (e.g., brave.exe) keep Island active; fullscreen or hide_apps hide it.
         ctrl.set_foreground_app(Some("brave.exe"));
+        assert_eq!(ctrl.desired_island_state(), IslandState::Idle);
+
+        ctrl.set_foreground_app(Some("notepad.exe"));
         assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
         assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
 
-        // Hover / scroll while Brave is foreground remains ignored.
-        push_event(BarEvent::MouseMove(0, 370.0, 10.0));
-        push_event(BarEvent::MouseWheel(0, 120, false));
-        let _ = ctrl.tick(&[]);
-        assert!(!ctrl.expanded);
-        assert!(ctrl.osd.is_none());
+        ctrl.set_foreground_app(Some("brave.exe"));
+        ctrl.hidden_for_fs = true;
+        ctrl.sync_island_targets(true);
         assert_eq!(ctrl.desired_island_state(), IslandState::Hidden);
+        assert_eq!(ctrl.status_json().bool_field("visible"), Some(false));
     }
 
     #[test]

@@ -2079,8 +2079,10 @@ fn desktop_live_preview(c: &mut Canvas, stage: Rect, v: &View) {
                     c.label("00:15", Rect::new(right_p.x + 8.0, ny, right_p.w - 30.0, nh), 10.2, WHITE, true, true);
                     c.circle_rgba(right_p.right() - 16.0, ny + nh * 0.5, 5.2, WHITE, 0.78, 1.6);
                 } else if is_edge {
-                    c.fill_rgba(notch, WHITE, 0.45, 2.0);
-                    c.label_rgba("Hover top center to glide open", Rect::new(stage.x + 20.0, ny + 10.0, stage.w - 40.0, 14.0), 8.2, WHITE, 0.46, false, true);
+                    c.fill_rgba(notch, WHITE, 0.50, 2.0);
+                    if !v.top_bar_preview_expanded {
+                        c.label_rgba("Hover or click top center to glide open", Rect::new(stage.x + 20.0, ny + 12.0, stage.w - 40.0, 14.0), 8.2, WHITE, 0.46, false, true);
+                    }
                 } else {
                     c.fill_rgba(notch, bg_rgb, bg_a, nr);
                     c.border_rgba(notch, WHITE, rim_a, 1.0, nr);
