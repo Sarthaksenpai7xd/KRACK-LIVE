@@ -2967,20 +2967,25 @@ fn render_github_heatmap(
     hits: &mut Vec<HitZone>,
 ) {
     draw_surface(c, inst, w, h, 14.0, data);
-    let user = if inst.param.trim().is_empty() {
-        "Sarthaksenpai7xd"
+    let user = krack_core::widgets::normalize_github_username(&inst.param);
+    let is_catalog_sample =
+        inst.uid.starts_with("prev_") && user.is_empty() && !data.github_cells.is_empty();
+    let (title, badge) = if is_catalog_sample {
+        ("GITHUB".to_string(), "CONNECT")
+    } else if user.is_empty() {
+        ("GITHUB PROFILE".to_string(), "SETUP")
     } else {
-        inst.param.trim()
+        (
+            format!("@{}", user.to_ascii_uppercase()),
+            if data.github_cells.is_empty() {
+                "SYNC"
+            } else {
+                "REFRESH"
+            },
+        )
     };
     let ref_hov = pt_in_rect(data.hover_pt, w - 78.0, 4.0, 70.0, 26.0);
-    draw_widget_header(
-        c,
-        w,
-        &user.to_ascii_uppercase(),
-        if data.github_cells.is_empty() { "SYNC" } else { "REFRESH" },
-        pal,
-        ref_hov,
-    );
+    draw_widget_header(c, w, &title, badge, pal, ref_hov);
     hits.push(HitZone::new(w - 78.0, 4.0, 70.0, 26.0, WidgetAction::GithubRefresh));
 
     let cols = 26usize;
@@ -2991,8 +2996,13 @@ fn render_github_heatmap(
     let ox = (w - grid_w) * 0.5;
     let oy = 40.0;
     let need = cols * rows;
+    let show_grid_data = !user.is_empty() || is_catalog_sample;
     let start_idx = data.github_cells.len().saturating_sub(need);
-    let slice = &data.github_cells[start_idx..];
+    let slice = if show_grid_data {
+        &data.github_cells[start_idx..]
+    } else {
+        &[]
+    };
     let alphas = [0.07f32, 0.24, 0.46, 0.72, 0.96];
     let scol = signal_col(pal);
 
@@ -3004,6 +3014,24 @@ fn render_github_heatmap(
             let cy = oy + (row as f32) * (cell + gap);
             c.fill_rr(cx, cy, cell, cell, 1.2, scol, alphas[lvl]);
         }
+    }
+    if user.is_empty() && !is_catalog_sample {
+        c.fill_rr(ox + 18.0, oy + 20.0, grid_w - 36.0, 28.0, 7.0, 0x0D0D0F, 0.86);
+        c.stroke_rr(ox + 18.0, oy + 20.0, grid_w - 36.0, 28.0, 7.0, pal.ink, 0.24, 1.0);
+        c.draw_text(
+            "Enter GitHub username in Widgets -> Configure",
+            ox + 20.0,
+            oy + 27.0,
+            grid_w - 40.0,
+            14.0,
+            FontFamilyKind::Ui,
+            7.8,
+            1,
+            AlignKind::Center,
+            pal.ink,
+            0.88,
+            false,
+        );
     }
     let lx = w - 16.0 - 5.0 * 9.0;
     c.draw_text(
@@ -3023,8 +3051,13 @@ fn render_github_heatmap(
     for (i, &a) in alphas.iter().enumerate() {
         c.fill_rr(lx + (i as f32) * 8.5, h - 17.5, 6.0, 6.0, 1.0, scol, a);
     }
+    let days_label = if user.is_empty() && !is_catalog_sample {
+        "NOT CONNECTED".to_string()
+    } else {
+        format!("{} DAYS", slice.len())
+    };
     c.draw_text(
-        &format!("{} DAYS", slice.len()),
+        &days_label,
         16.0,
         h - 20.0,
         100.0,

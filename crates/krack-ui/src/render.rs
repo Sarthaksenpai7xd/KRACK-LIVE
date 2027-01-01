@@ -48,6 +48,8 @@ pub struct View {
     pub widget_preview: Option<Arc<Still>>,
     pub widget_preview_summary: String,
     pub widget_preview_name: String,
+    pub widget_preview_kind: String,
+    pub widget_preview_param: String,
     pub widget_scale_pct: u16,
     pub widget_enabled: bool,
     pub widget_active_surface: String,
@@ -164,6 +166,8 @@ impl Default for View {
             widget_preview: None,
             widget_preview_summary: String::new(),
             widget_preview_name: String::new(),
+            widget_preview_kind: String::new(),
+            widget_preview_param: String::new(),
             widget_scale_pct: 100,
             widget_enabled: false,
             widget_active_surface: "clear".into(),
@@ -2602,42 +2606,67 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
         eyebrow_pal(c, "ACTIVE ON DESKTOP", Rect::new(rpad, 2.0, riw, 12.0), &pal);
         whisper_divider_pal(c, rpad, 166.0, rpad + riw, &pal);
         if !v.widget_configure {
-            let card_y = 178.0;
-            let card_h = (panel_h - card_y - 10.0).max(160.0);
+            let card_y = 180.0;
+            let card_h = (panel_h - card_y - 12.0).clamp(132.0, 178.0);
             let card = Rect::new(rpad, card_y, riw, card_h);
             c.fill(card, pal.raised, 12.0);
             c.border(card, pal.border, 1.0, 12.0);
-            if let Some(still) = &v.widget_preview {
-                let stage_r = Rect::new(card.x + 10.0, card.y + 10.0, card.w - 20.0, (card.h - 68.0).max(80.0));
-                draw_stage_backdrop(c, stage_r, v.preview.as_ref(), 0.20);
-                let pad_r = Rect::new(stage_r.x + 16.0, stage_r.y + 14.0, stage_r.w - 32.0, stage_r.h - 28.0);
-                c.image_fit(still, pad_r, "fit");
-                c.unclip();
-                c.border(stage_r, pal.border, 1.0, 10.0);
-            }
+            eyebrow_pal(c, "SELECTED WIDGET", Rect::new(card.x + 16.0, card.y + 12.0, card.w - 32.0, 12.0), &pal);
             let title = if v.widget_preview_name.is_empty() {
-                "Select a Widget".to_string()
-            } else {
+                "No Active Widget Selected".to_string()
+            } else if !v.widget_coords.is_empty() {
                 format!("{}  ·  {}%", v.widget_preview_name, v.widget_scale_pct)
+            } else {
+                format!("{}  ·  Catalog Preview", v.widget_preview_name)
             };
             c.label(
                 &title,
-                Rect::new(card.x + 14.0, card.bottom() - 52.0, card.w - 28.0, 18.0),
-                12.5,
+                Rect::new(card.x + 16.0, card.y + 28.0, card.w - 32.0, 20.0),
+                13.0,
                 pal.text,
                 true,
                 false,
             );
-            let sub = if !v.widget_coords.is_empty() {
-                format!("{}   ·   Scroll wheel on desktop to scale", v.widget_coords)
+            let info_line = if v.widget_preview_kind == "github_heatmap" {
+                let user = krack_core::widgets::normalize_github_username(&v.widget_preview_param);
+                if user.is_empty() {
+                    "GitHub profile not connected — click Configure to enter your username".into()
+                } else {
+                    format!("Connected GitHub profile: @{user}  ·  Surface: {}", v.widget_active_surface)
+                }
+            } else if !v.widget_coords.is_empty() {
+                format!("Position & size: {}  ·  Surface: {}", v.widget_coords, v.widget_active_surface)
             } else if !v.widget_preview_summary.is_empty() {
                 v.widget_preview_summary.clone()
             } else {
-                "Select an active widget and click Configure".into()
+                "Select a widget in Active or Catalog above".into()
             };
             c.label(
-                &sub,
-                Rect::new(card.x + 14.0, card.bottom() - 30.0, card.w - 28.0, 16.0),
+                &info_line,
+                Rect::new(card.x + 16.0, card.y + 52.0, card.w - 32.0, 18.0),
+                10.5,
+                if v.widget_preview_kind == "github_heatmap"
+                    && krack_core::widgets::normalize_github_username(&v.widget_preview_param).is_empty()
+                {
+                    pal.selected_text
+                } else {
+                    pal.text2
+                },
+                false,
+                false,
+            );
+            whisper_divider_pal(c, card.x + 16.0, card.y + 82.0, card.right() - 16.0, &pal);
+            c.label(
+                "Scroll wheel over the desktop widget to scale cleanly in place.",
+                Rect::new(card.x + 16.0, card.y + 92.0, card.w - 32.0, 16.0),
+                9.8,
+                pal.text2,
+                false,
+                false,
+            );
+            c.label(
+                "Click Configure above to change colors, format, surface, or profile.",
+                Rect::new(card.x + 16.0, card.y + 110.0, card.w - 32.0, 16.0),
                 9.8,
                 pal.text2,
                 false,

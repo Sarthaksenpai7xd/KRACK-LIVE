@@ -1183,11 +1183,22 @@ impl ExtendedNetWorker {
                 g.need_lyrics = false;
             }
             if let Some(u) = github_user {
-                g.need_github = true;
-                let u_clean = u.trim();
-                if !u_clean.is_empty() && g.github_user != u_clean {
-                    g.github_user = u_clean.to_string();
-                    changed = true;
+                let u_clean = krack_core::widgets::normalize_github_username(u);
+                if u_clean.is_empty() {
+                    g.need_github = false;
+                    g.github_user.clear();
+                    g.github_cells.clear();
+                    g.github_fetched_user.clear();
+                    g.github_fetched_at = None;
+                } else {
+                    g.need_github = true;
+                    if g.github_user != u_clean {
+                        g.github_user = u_clean;
+                        g.github_cells.clear();
+                        g.github_fetched_user.clear();
+                        g.github_fetched_at = None;
+                        changed = true;
+                    }
                 }
             } else {
                 g.need_github = false;
@@ -1494,5 +1505,24 @@ mod tests {
         vault.clear_and_mask();
         assert!(vault.clips.is_empty());
         assert!(vault.masked);
+    }
+
+    #[test]
+    fn ext_net_github_user_clears_when_empty_and_normalizes_urls() {
+        let mut net = ExtendedNetWorker::new();
+        net.configure(None, Some("https://github.com/@torvalds"), None);
+        {
+            let mut g = net.shared.0.lock().unwrap();
+            assert!(g.need_github);
+            assert_eq!(g.github_user, "torvalds");
+            g.github_cells = vec![1, 2, 3];
+        }
+        net.configure(None, Some("   "), None);
+        {
+            let g = net.shared.0.lock().unwrap();
+            assert!(!g.need_github);
+            assert!(g.github_user.is_empty());
+            assert!(g.github_cells.is_empty());
+        }
     }
 }

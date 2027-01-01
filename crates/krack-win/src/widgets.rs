@@ -667,13 +667,7 @@ impl DesktopWidgetsController {
             .widgets
             .iter()
             .find(|w| w.enabled && w.kind == "github_heatmap")
-            .map(|w| {
-                if w.param.trim().is_empty() {
-                    "Sarthaksenpai7xd"
-                } else {
-                    w.param.trim()
-                }
-            });
+            .map(|w| w.param.as_str());
         self.v4_ext_net.configure(None, gh_user, None);
 
         // Poll only the hardware sensors needed by active widgets (shared SystemTelemetry)
@@ -1717,6 +1711,15 @@ pub fn render_widget_preview_still(
         ..Default::default()
     };
 
+    let gh_cells: &[u8] = if override_instance.is_some()
+        && inst.kind == "github_heatmap"
+        && krack_core::widgets::normalize_github_username(&inst.param).is_empty()
+    {
+        &[]
+    } else {
+        &sample_gh
+    };
+
     let rdata = WidgetRenderData {
         year: 2026,
         month: 12,
@@ -1743,7 +1746,7 @@ pub fn render_widget_preview_still(
         effective_locked: true,
         hover_pt: None,
         processes: &sample_procs,
-        github_cells: &sample_gh,
+        github_cells: gh_cells,
         cpu_cores: &sample_cores,
         scale_hud_pct: None,
     };

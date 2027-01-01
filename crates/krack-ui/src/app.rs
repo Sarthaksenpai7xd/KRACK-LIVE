@@ -1083,7 +1083,7 @@ impl App {
             wgt_category_filter: -1,
             wgt_catalog_view: Vec::new(),
             wgt_loaded_uid: String::new(),
-            wgt_inspect_catalog: true,
+            wgt_inspect_catalog: false,
             wgt_configuring: false,
             wgt_thumbs: BTreeMap::new(),
             wgt_preview_key: String::new(),
@@ -2748,8 +2748,9 @@ impl App {
         if let Some(w) = active_target {
             if let Some(entry) = find_catalog(&w.kind) {
                 let key = format!(
-                    "inst:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}",
+                    "inst:{}:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}",
                     w.kind,
+                    w.param,
                     w.effective_surface(),
                     w.accent_rgb,
                     w.text_mode,
@@ -3176,6 +3177,7 @@ impl App {
             let work_w = self.primary_work_area_dip().2;
             self.widgets = WidgetsSettings::default_centered(work_w);
         }
+        self.wgt_inspect_catalog = self.widgets.widgets.is_empty();
         if selection_broken || lib_err || pl_err {
             self.selection_error =
                 "Some saved settings could not be read cleanly; library was preserved.".into();
@@ -4545,6 +4547,14 @@ impl App {
                 }
                 self.wgt_loaded_uid = w.uid.clone();
             }
+            if let Some(widget) = self.control_mut(BTN_WGT_PARAM_SAVE) {
+                widget.text = if w.kind == "github_heatmap" {
+                    "Connect"
+                } else {
+                    "Save"
+                }
+                .into();
+            }
             if let Some(widget) = self.control_mut(BTN_WGT_PARAM_BROWSE) {
                 widget.text = if krack_core::widgets::is_clock_format_widget(&w.kind) {
                     if krack_core::widgets::parse_is_12h_param(&w.param) {
@@ -4605,6 +4615,9 @@ impl App {
             }
             self.set(LBL_WGT_OPACITY, "Surface Opacity · 85%");
             self.set(LBL_WGT_PARAM, "Widget Option");
+            if let Some(widget) = self.control_mut(BTN_WGT_PARAM_SAVE) {
+                widget.text = "Save".into();
+            }
             if let Some(widget) = self.control_mut(BTN_WGT_PARAM_BROWSE) {
                 widget.text = "Browse…".into();
             }
@@ -4916,10 +4929,13 @@ impl App {
         view.widget_preview = self.wgt_preview_still.clone();
         view.widget_preview_summary = self.wgt_preview_summary.clone();
         view.widget_enabled = self.widgets.enabled;
-        if let Some(w) = self
-            .selected_widget_index()
-            .and_then(|idx| self.widgets.widgets.get(idx))
-        {
+        let active_meta = if !self.wgt_inspect_catalog {
+            self.selected_widget_index()
+                .and_then(|idx| self.widgets.widgets.get(idx))
+        } else {
+            None
+        };
+        if let Some(w) = active_meta {
             view.widget_scale_pct = w.scale_pct;
             view.widget_is_borderless = is_borderless_clock_widget(&w.kind);
             view.widget_configure = self.wgt_configuring;
@@ -4930,6 +4946,8 @@ impl App {
                 .map(|&(_, l)| l)
                 .unwrap_or("Clear")
                 .to_string();
+            view.widget_preview_kind = w.kind.clone();
+            view.widget_preview_param = w.param.clone();
             view.widget_preview_name = find_catalog(&w.kind)
                 .map(|e| e.name)
                 .unwrap_or(w.kind.as_str())
@@ -4940,7 +4958,12 @@ impl App {
             view.widget_configure = false;
             view.widget_coords.clear();
             view.widget_active_surface = entry.default_surface.to_string();
+            view.widget_preview_kind = entry.slug.to_string();
+            view.widget_preview_param = entry.default_param.to_string();
             view.widget_preview_name = entry.name.to_string();
+        } else {
+            view.widget_preview_kind.clear();
+            view.widget_preview_param.clear();
         }
         let kind = text(&self.preview, "kind", "");
         let is_video = if kind.is_empty() {
@@ -6592,11 +6615,18 @@ impl App {
             EDT_WGT_PARAM => {
                 if let Some(idx) = self.selected_widget_index() {
                     self.wgt_inspect_catalog = false;
-                    self.widgets.widgets[idx].param = widget.text.trim().to_string();
+                    let trimmed = widget.text.trim();
+                    self.widgets.widgets[idx].param =
+                        if self.widgets.widgets[idx].kind == "github_heatmap" {
+                            krack_core::widgets::normalize_github_username(trimmed)
+                        } else {
+                            trimmed.to_string()
+                        };
                     self.wgt_loaded_uid.clear();
                     self.save_widgets();
                     self.set_controls();
                     self.enabled();
+                    self.repaint();
                     if self.widgets.any_active() {
                         self.job("widgets-config", false);
                     }
@@ -6899,6 +6929,7 @@ impl App {
                 self.wgt_inspect_catalog = true;
                 self.set_controls();
                 self.enabled();
+                self.repaint();
             }
             return;
         }
@@ -6909,6 +6940,7 @@ impl App {
             }
             self.set_controls();
             self.enabled();
+            self.repaint();
             return;
         }
         if id == SEARCH_BOX {

@@ -288,9 +288,9 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         default_h: 136,
         default_surface: "nothing",
         default_accent: 0xF5F5F7,
-        default_param: "Sarthaksenpai7xd",
-        param_label: "GitHub Username",
-        summary: "5-shade monochrome commit heatmap",
+        default_param: "",
+        param_label: "GitHub Username or Profile URL",
+        summary: "Connect your GitHub profile for a 5-shade commit heatmap",
         interactive: true,
     },
     WidgetCatalogEntry {
@@ -1861,6 +1861,44 @@ pub fn solar_lunar_snapshot(
     (sun_t, illum.clamp(0.0, 1.0), label)
 }
 
+/// Normalizes a GitHub username, `@handle`, or `github.com/<user>` URL into a bare handle.
+pub fn normalize_github_username(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s
+            .get(..prefix.len())
+            .filter(|p| p.eq_ignore_ascii_case(prefix))
+            .map(|_| &s[prefix.len()..])
+        {
+            s = rest;
+        }
+    }
+    for host in ["www.github.com/", "github.com/"] {
+        if let Some(rest) = s
+            .get(..host.len())
+            .filter(|p| p.eq_ignore_ascii_case(host))
+            .map(|_| &s[host.len()..])
+        {
+            s = rest;
+        }
+    }
+    s = s.trim_start_matches('@').trim_start_matches('/');
+    let head = s
+        .split(['/', '?', '#', ' '])
+        .next()
+        .unwrap_or("")
+        .trim_matches('-');
+    let clean: String = head
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+        .take(39)
+        .collect();
+    clean.trim_matches('-').to_string()
+}
+
 pub fn parse_lrc_lines(text: &str) -> Vec<(f32, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -2409,5 +2447,16 @@ mod tests {
         assert_eq!(step_widget_scale_pct(100, -120, true), 98);
         assert_eq!(step_widget_scale_pct(180, 120, false), 180);
         assert_eq!(step_widget_scale_pct(70, -120, false), 70);
+        assert_eq!(normalize_github_username(""), "");
+        assert_eq!(normalize_github_username("  @OctoCat "), "OctoCat");
+        assert_eq!(
+            normalize_github_username("https://github.com/torvalds?tab=repositories"),
+            "torvalds"
+        );
+        assert_eq!(normalize_github_username("github.com/rust-lang/rust"), "rust-lang");
+        assert_eq!(
+            find_catalog("github_heatmap").map(|e| e.default_param),
+            Some("")
+        );
     }
 }
