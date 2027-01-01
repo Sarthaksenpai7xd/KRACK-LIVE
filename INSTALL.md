@@ -4,15 +4,15 @@
 
 Download official release assets from [GitHub Releases](https://github.com/Sarthaksenpai7xd/KRACK-LIVE/releases/latest):
 
-- **`KRACK-<version>-Setup.exe`** — Guided monochrome per-user Setup Wizard (`%LOCALAPPDATA%\Programs\KRACK`).
+- **`KRACK-<version>-Setup.exe`** — Guided monochrome per-user Setup Wizard (`%LOCALAPPDATA%\Programs\KRACK`). Supports optional **Clean install** when an existing install or app data folder is present.
 - **`KRACK-<version>-windows-x64.zip`** — Standalone portable ZIP (`KRACK.exe`, `KRACK.Runtime.exe`, `KRACK.TaskbarTap.dll`).
 - **`SHA256SUMS.txt`** — Authoritative SHA-256 checksums for release assets.
 
 Verify a download in PowerShell:
 
 ```powershell
-Get-FileHash .\KRACK-1.0.0-Setup.exe -Algorithm SHA256
-.\KRACK-1.0.0-Setup.exe --verify-payload
+Get-FileHash .\KRACK-<version>-Setup.exe -Algorithm SHA256
+.\KRACK-<version>-Setup.exe --verify-payload
 ```
 
 ## Automatic Updates
@@ -26,3 +26,5 @@ Use Windows **Settings > Apps > KRACK**, or run:
 ```powershell
 KRACK.exe --uninstall
 ```
+
+The uninstall dialog lets you keep your settings and library (default) or delete all data in `%LOCALAPPDATA%\KRACK`. Silent flags: `--quiet` (keep data) and `--purge` (delete data).
