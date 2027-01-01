@@ -1234,8 +1234,8 @@ internal sealed class SetupWizard : Form
         bool startupInitial = fresh || _prefStartup;
         _chkStartup = new ModernCheckBox("Start KRACK runtime on logon", "Runs lightweight background engine automatically (recommended)", startupInitial, _scale);
         _chkCleanInstall = new ModernCheckBox(
-            "Clean install (reset settings and app data)",
-            "Restores desktop first and resets configs/caches (keeps Library wallpapers)",
+            "Clean install (delete all settings, Library, and app data)",
+            "Restores desktop first and deletes everything in %LOCALAPPDATA%\\KRACK, including wallpapers",
             false,
             _scale);
 
@@ -2245,11 +2245,6 @@ internal sealed class SetupWizard : Form
             try { File.Delete(file); } catch { }
         }
         foreach (string dir in Directory.GetDirectories(storeDir)) {
-            string name = Path.GetFileName(dir);
-            if (string.Equals(name, "Library", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, "posters", StringComparison.OrdinalIgnoreCase)) {
-                continue;
-            }
             try { Directory.Delete(dir, true); } catch { }
         }
     }
