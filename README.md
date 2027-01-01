@@ -92,7 +92,8 @@ Designed to stay snappy on low-, mid-, and high-end Windows 10/11 PCs without El
 ## Showcase
 
 <!-- Add screenshots & GIFs to docs/media/ and replace this note with the gallery grid. -->
-*Screenshots and GIF demos coming next — drop captures into `docs/media/` to populate the Studio, Desktop, Widgets, and Dynamic Island gallery.*
+<img width="1917" height="1078" alt="image" src="https://github.com/user-attachments/assets/3344c8d7-a1e4-4cbd-86f2-e67a443072f3" />
+
 
 ---
 
