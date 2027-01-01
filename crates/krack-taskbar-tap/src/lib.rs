@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 51;
+pub const TAP_SHARED_VERSION: u32 = 52;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -865,6 +865,7 @@ enum TargetKind {
     SearchPillBg,
     RunningIndicator,
     OverflowFlyout,
+    OverflowBgBorder,
     MenuFlyout,
 }
 
@@ -982,6 +983,9 @@ fn classify_target(elem_type: &str, elem_name: &str) -> Option<TargetKind> {
         "OverflowRootGrid" if elem_type.ends_with("Grid") || elem_type.ends_with("Border") => {
             Some(TargetKind::OverflowFlyout)
         }
+        "OverflowFlyoutBackgroundBorder" if elem_type.ends_with("Border") => {
+            Some(TargetKind::OverflowBgBorder)
+        }
         "MenuFlyoutPresenterBorder" | "LayoutRoot" | "" if elem_type.ends_with("Border") => {
             Some(TargetKind::MenuFlyout)
         }
@@ -1070,7 +1074,7 @@ impl AncestorVerdict {
                     return false;
                 }
             }
-            TargetKind::OverflowFlyout => {
+            TargetKind::OverflowFlyout | TargetKind::OverflowBgBorder => {
                 if is_overflow_rejected(p_type, p_name) {
                     self.rejected = true;
                     return false;
@@ -1102,7 +1106,9 @@ impl AncestorVerdict {
             TargetKind::BgFill | TargetKind::BgStroke | TargetKind::SearchPillBg => {
                 self.saw_taskbar_frame
             }
-            TargetKind::TaskbarFrame | TargetKind::OverflowFlyout => true,
+            TargetKind::TaskbarFrame
+            | TargetKind::OverflowFlyout
+            | TargetKind::OverflowBgBorder => true,
             TargetKind::MenuFlyout => self.direct_is_menu_flyout,
             TargetKind::RootGrid => self.direct_is_taskbar_frame,
             TargetKind::SystemTrayGrid | TargetKind::TrayInnerBg => self.saw_tray_frame,
@@ -6137,7 +6143,9 @@ fn target_kind_is_styled(kind: TargetKind, cfg: &TapConfigSnapshot) -> bool {
             TAP_MODE_ISLANDS | TAP_MODE_SHELF | TAP_MODE_TILES | TAP_MODE_DOCK | TAP_MODE_NOTCH
         ),
         TargetKind::TaskbarFrame | TargetKind::RootGrid => false,
-        TargetKind::OverflowFlyout | TargetKind::MenuFlyout => cfg.style_tray_menus,
+        TargetKind::OverflowFlyout | TargetKind::OverflowBgBorder | TargetKind::MenuFlyout => {
+            cfg.style_tray_menus
+        }
     }
 }
 
@@ -8202,7 +8210,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     .orig_margin
                     .ensure_captured(target.do_iface, fe_margin, unset_key);
             }
-            TargetKind::TaskButtonBg | TargetKind::MenuFlyout => {
+            TargetKind::TaskButtonBg | TargetKind::MenuFlyout | TargetKind::OverflowBgBorder => {
                 target
                     .orig_bg
                     .ensure_captured(target.do_iface, border_bg, unset_key);
@@ -8307,7 +8315,9 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                 | TargetKind::OverflowFlyout => {
                     watch(panel_bg, PROP_PANEL_BG);
                 }
-                TargetKind::TaskButtonBg | TargetKind::MenuFlyout => {
+                TargetKind::TaskButtonBg
+                | TargetKind::MenuFlyout
+                | TargetKind::OverflowBgBorder => {
                     watch(border_bg, PROP_BORDER_BG);
                     watch(border_brush, PROP_BORDER_BRUSH);
                 }
@@ -9265,15 +9275,41 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     }
                 }
             }
-            TargetKind::OverflowFlyout | TargetKind::MenuFlyout => {
-                let is_menu = target.kind == TargetKind::MenuFlyout;
-                let (bg_dp, br_dp, bt_dp, cr_dp) = if is_menu {
-                    (border_bg, border_brush, border_thickness, border_corner_radius)
-                } else {
-                    (panel_bg, grid_border_brush, grid_border_thickness, grid_corner_radius)
-                };
+            TargetKind::OverflowFlyout => {
+                // Keep the outer layout/shadow wrapper completely transparent with zero border;
+                // Border#OverflowFlyoutBackgroundBorder paints the actual rounded glass pill inside.
                 if active && cfg.style_tray_menus {
-                    let fill_argb = flyout_xaml_fill_argb(cfg);
+                    let ok_bg = set_solid_brush_dp(target.do_iface, panel_bg, 0x0000_0000).is_ok();
+                    let _ = set_solid_brush_dp(target.do_iface, grid_border_brush, 0x0000_0000);
+                    set_boxed_thickness_dp(
+                        target.do_iface,
+                        grid_border_thickness,
+                        border_thickness,
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
+                    if ok_bg {
+                        need_flyout_swca = Some((true, false));
+                    }
+                    target.panel_modified = true;
+                } else if target.panel_modified {
+                    target.orig_bg.restore(target.do_iface, panel_bg, false);
+                    target
+                        .orig_border_brush
+                        .restore(target.do_iface, grid_border_brush, false);
+                    target
+                        .orig_border_thickness
+                        .restore(target.do_iface, grid_border_thickness, false);
+                    need_flyout_swca = Some((false, false));
+                    target.panel_modified = false;
+                }
+            }
+            TargetKind::OverflowBgBorder | TargetKind::MenuFlyout => {
+                let is_menu = target.kind == TargetKind::MenuFlyout;
+                if active && cfg.style_tray_menus {
+                    let mode = resolve_effective_mode(cfg.mode);
                     let rim_brush = liquid_rim_brush(
                         scale_rim_alpha(0x68FF_FFFF, cfg.rim_intensity),
                         scale_rim_alpha(0x20FF_FFFF, cfg.rim_intensity),
@@ -9281,25 +9317,61 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                         scale_rim_alpha(0x2CFF_FFFF, cfg.rim_intensity),
                     );
                     let radius = if cfg.corner_radius > 0 {
-                        cfg.corner_radius.clamp(8, 12)
+                        cfg.corner_radius.clamp(8, 16)
                     } else {
                         10
                     };
-                    // Direct SolidColorBrush replacement clears stock WinUI AcrylicBrush unconditionally;
-                    // SWCA + DWMWA_SYSTEMBACKDROP_TYPE=NONE on the popup HWND supplies live backdrop glass.
-                    let ok_bg = set_solid_brush_dp(target.do_iface, bg_dp, fill_argb).is_ok();
+                    let ok_bg = if matches!(mode, TAP_MODE_CLEAR | TAP_MODE_SOLID) {
+                        set_solid_brush_dp(target.do_iface, border_bg, flyout_xaml_fill_argb(cfg))
+                            .is_ok()
+                    } else {
+                        let (glass_opt, _) = if mode == TAP_MODE_TILES {
+                            let mut glass_cfg = *cfg;
+                            glass_cfg.mode = TAP_MODE_ISLANDS;
+                            create_fill_brush(target.insp, &glass_cfg)
+                        } else {
+                            create_fill_brush(target.insp, cfg)
+                        };
+                        (glass_opt.is_some()
+                            && set_brush_dp(target.do_iface, border_bg, glass_opt).is_ok())
+                            || set_solid_brush_dp(
+                                target.do_iface,
+                                border_bg,
+                                flyout_xaml_fill_argb(cfg),
+                            )
+                            .is_ok()
+                    };
                     if ok_bg {
                         need_flyout_swca = Some((true, is_menu));
                     }
-                    let _ = set_brush_dp(target.do_iface, br_dp, rim_brush);
-                    set_boxed_thickness_dp(target.do_iface, bt_dp, border_thickness, 1, 1, 1, 1);
-                    set_corner_radius_dp(target.do_iface, cr_dp, border_corner_radius, radius);
+                    let _ = set_brush_dp(target.do_iface, border_brush, rim_brush);
+                    set_boxed_thickness_dp(
+                        target.do_iface,
+                        border_thickness,
+                        border_thickness,
+                        1,
+                        1,
+                        1,
+                        1,
+                    );
+                    set_corner_radius_dp(
+                        target.do_iface,
+                        border_corner_radius,
+                        border_corner_radius,
+                        radius,
+                    );
                     target.panel_modified = true;
                 } else if target.panel_modified {
-                    target.orig_bg.restore(target.do_iface, bg_dp, false);
-                    target.orig_border_brush.restore(target.do_iface, br_dp, false);
-                    target.orig_border_thickness.restore(target.do_iface, bt_dp, false);
-                    target.orig_corner_radius.restore(target.do_iface, cr_dp, false);
+                    target.orig_bg.restore(target.do_iface, border_bg, false);
+                    target
+                        .orig_border_brush
+                        .restore(target.do_iface, border_brush, false);
+                    target
+                        .orig_border_thickness
+                        .restore(target.do_iface, border_thickness, false);
+                    target
+                        .orig_corner_radius
+                        .restore(target.do_iface, border_corner_radius, false);
                     need_flyout_swca = Some((false, is_menu));
                     target.panel_modified = false;
                 }
@@ -10499,11 +10571,15 @@ unsafe extern "system" fn cb_on_visual_tree_change(
             }
         } else if is_system_tray_frame_node(&elem_type, &elem_name)
             || is_task_button_owner(&elem_type, &elem_name)
+            || elem_type.eq_ignore_ascii_case("SystemTray.NotificationAreaOverflow")
+            || elem_name.eq_ignore_ascii_case("OverflowRootGrid")
         {
             let mut sub_insp = std::ptr::null_mut();
             let hr = (diag_vtbl.get_iinspectable_from_handle)(diag, elem.handle, &mut sub_insp);
             if hr.is_ok() && !sub_insp.is_null() {
-                let inc_tray = is_system_tray_frame_node(&elem_type, &elem_name);
+                let inc_tray = is_system_tray_frame_node(&elem_type, &elem_name)
+                    || elem_type.eq_ignore_ascii_case("SystemTray.NotificationAreaOverflow")
+                    || elem_name.eq_ignore_ascii_case("OverflowRootGrid");
                 let (max_n, max_d) = if inc_tray { (256, 10) } else { (48, 6) };
                 let sub_addr = sub_insp as usize;
                 let ctx = Arc::clone(&cb.ctx);
@@ -11118,7 +11194,7 @@ unsafe fn remove_tray_subclasses_on_ui_thread() {
         let hwnd = HWND(raw as *mut c_void);
         if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool() {
             let _ = (fns.remove_subclass)(hwnd, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID);
-            apply_hwnd_flyout_backdrop(hwnd, &TapConfigSnapshot::default(), false);
+            apply_hwnd_flyout_backdrop(hwnd, &TapConfigSnapshot::default(), false, true);
         }
     }
     for raw in legacy_hwnds {
@@ -11197,22 +11273,39 @@ unsafe extern "system" fn flyout_subclass_proc(
             let cfg = ctx.snapshot();
             let enable =
                 !ctx.shutdown.load(Ordering::Acquire) && cfg.enabled && !cfg.shutdown && cfg.style_tray_menus;
-            apply_hwnd_flyout_backdrop(hwnd, &cfg, enable);
+            apply_hwnd_flyout_backdrop(hwnd, &cfg, enable, true);
         }
     }
     res
 }
 
-unsafe fn apply_hwnd_flyout_backdrop(hwnd: HWND, cfg: &TapConfigSnapshot, enable: bool) {
+unsafe fn apply_hwnd_flyout_backdrop(
+    hwnd: HWND,
+    cfg: &TapConfigSnapshot,
+    enable: bool,
+    is_overflow_island: bool,
+) {
     if let Some(dwm_set) = dwm_set_window_attr_fn() {
-        // Strip Win11 DWMSBT_TRANSIENTWINDOW grey backdrop (#2C2C2C) so SWCA + XAML translucency take effect.
+        // Strip Win11 DWMSBT_TRANSIENTWINDOW grey backdrop (#2C2C2C).
         let backdrop: i32 = if enable { 1 } else { 0 }; // DWMSBT_NONE : DWMSBT_AUTO
         let _ = dwm_set(hwnd, 38, (&backdrop as *const i32).cast(), 4);
-        let corner: u32 = if enable { 2 } else { 0 }; // DWMWCP_ROUND : DWMWCP_DEFAULT
+        // For the overflow XAML island, keep outer shadow padding unclipped/transparent so only
+        // Border#OverflowFlyoutBackgroundBorder draws the rounded glass pill (zero outer black box).
+        let corner: u32 = if !enable {
+            0 // DWMWCP_DEFAULT
+        } else if is_overflow_island {
+            1 // DWMWCP_DONOTROUND
+        } else {
+            2 // DWMWCP_ROUND
+        };
         let _ = dwm_set(hwnd, 33, (&corner as *const u32).cast(), 4);
     }
     if let Some(swca) = swca_fn() {
-        let (accent_state, accent_flags, gradient_color) = flyout_swca_policy(cfg, enable);
+        let (accent_state, accent_flags, gradient_color) = if enable && is_overflow_island {
+            (2, 2, 0) // ACCENT_ENABLE_TRANSPARENTGRADIENT (clear)
+        } else {
+            flyout_swca_policy(cfg, enable)
+        };
         let mut policy = TapAccentPolicy {
             accent_state,
             accent_flags,
@@ -11245,7 +11338,7 @@ unsafe fn sync_flyout_hwnds_on_ui_thread(
             break;
         }
         if GetWindowThreadProcessId(hwnd, None) == cur_tid {
-            apply_hwnd_flyout_backdrop(hwnd, cfg, enable);
+            apply_hwnd_flyout_backdrop(hwnd, cfg, enable, true);
             if enable {
                 if let Some(fns) = fns {
                     let key = hwnd.0 as isize;
@@ -11291,7 +11384,7 @@ unsafe fn sync_flyout_hwnds_on_ui_thread(
             if GetWindowThreadProcessId(hwnd, None) == cur_tid
                 && (!enable || IsWindowVisible(hwnd).as_bool())
             {
-                apply_hwnd_flyout_backdrop(hwnd, cfg, enable);
+                apply_hwnd_flyout_backdrop(hwnd, cfg, enable, false);
             }
             after_p = hwnd;
         }
@@ -12230,6 +12323,10 @@ mod tests {
             reg.record_add(60, 61, "Windows.UI.Xaml.Controls.Grid", "OverflowRootGrid"),
             Some(TargetKind::OverflowFlyout)
         );
+        assert_eq!(
+            reg.record_add(61, 62, "Windows.UI.Xaml.Controls.Border", "OverflowFlyoutBackgroundBorder"),
+            Some(TargetKind::OverflowBgBorder)
+        );
         assert!(reg
             .record_add(0, 70, "Windows.UI.Xaml.Controls.MenuFlyoutPresenter", "Menu")
             .is_none());
@@ -12242,7 +12339,7 @@ mod tests {
             .record_add(12, 72, "Windows.UI.Xaml.Controls.Border", "LayoutRoot")
             .is_none());
 
-        assert_eq!(reg.targets.len(), 15);
+        assert_eq!(reg.targets.len(), 16);
     }
 
     #[test]
@@ -12306,7 +12403,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 51);
+        assert_eq!(TAP_SHARED_VERSION, 52);
         let mut fly_cfg = TapConfigSnapshot {
             enabled: true,
             mode: TAP_MODE_CLEAR,
