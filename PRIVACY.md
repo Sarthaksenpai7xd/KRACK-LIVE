@@ -1,7 +1,17 @@
 # Privacy
 
-No accounts, telemetry or automatic uploads. Playback, settings, library metadata, cached stills and diagnostics are local. Explicitly selected network/UNC files may cause Windows network access.
+No accounts, analytics, telemetry, or automatic crash-report uploads. Playback, settings, library metadata, cached stills, and diagnostics stay local under `%LOCALAPPDATA%\KRACK`.
 
-Policies inspect window identities, geometry, visibility and foreground state; they do not capture typed text or screen recordings. Cached stills contain selected video content. Diagnostics may include paths, monitor identifiers and process/window/hardware metadata; review/redact them before sharing.
+## Outbound Network Requests
 
-Support/repository links open configured HTTPS pages only when clicked and are disabled while unset. Offline optimization is an explicit temporary operation. Closing the UI exits it completely; active playback remains until Stop & restore. Uninstall preserves user data. There is no automatic crash-report submission.
+- **Update checks (automatic):** Queries `https://api.github.com/repos/Sarthaksenpai7xd/KRACK-LIVE/releases/latest` at startup and every 6 hours to check for newer releases and verify `SHA256SUMS.txt`.
+- **Optional widgets (only when added):**
+  - `#9 Weather & Wind` queries `geocoding-api.open-meteo.com` and `api.open-meteo.com` for the configured location.
+  - `#16 GitHub Contributions` queries `https://github.com/users/<username>/contributions` for the configured username.
+- **Optional Web / YouTube wallpapers & links:** Loaded only when explicitly configured or clicked, using the system Microsoft Edge WebView2 Runtime or default browser. Explicitly selected network/UNC media paths may trigger standard Windows network access.
+
+## Data Inspection & Removal
+
+Window policies inspect window identities, geometry, visibility, and foreground state only; KRACK does not capture typed text or record the screen. Diagnostics may contain local paths, monitor identifiers, and process/window/hardware metadata — review before sharing publicly.
+
+Closing the UI exits `KRACK.exe` completely while `KRACK.Runtime.exe` stays in the tray until **Restore** or exit. Uninstall lets you either keep your settings and library (default) or delete all data under `%LOCALAPPDATA%\KRACK`; Setup **Clean install** also deletes all data under `%LOCALAPPDATA%\KRACK`.

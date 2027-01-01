@@ -113,6 +113,9 @@ Get-FileHash .\KRACK-<version>-Setup.exe -Algorithm SHA256
 
 **Requirements:** Windows 10 or 11 x64. Web/YouTube wallpapers use the system Microsoft Edge WebView2 Runtime (not bundled).
 
+### SmartScreen & Antivirus Note
+Releases without an Authenticode code-signing certificate are unsigned, so Windows SmartScreen ("Windows protected your PC") may prompt on first run. Some antivirus tools may also flag `KRACK.TaskbarTap.dll` heuristically because it attaches to `explorer.exe` to style the Taskbar, Tray Overflow, and File Explorer. You can verify checksums against `SHA256SUMS.txt` or build directly from source below.
+
 ### Updates & Uninstall
 - **Auto-Updates:** Checks GitHub Releases at startup and every 6 hours, verifies SHA-256 checksums in-app, and preserves `%LOCALAPPDATA%\KRACK`.
 - **Uninstall:** Use **Settings → Apps → KRACK**, or run `KRACK.exe --uninstall`. Choose **Uninstall (keep settings and library)** *(default)* or **Uninstall and delete all data**. Silent flags: `--quiet` (keep data) and `--purge` (delete data).
@@ -160,4 +163,4 @@ To build and verify the portable ZIP + Setup Wizard:
 
 ## Documentation
 
-[Changelog](CHANGELOG.md) · [Install Guide](INSTALL.md) · [Features](FEATURES.md) · [Known Limitations](KNOWN_LIMITATIONS.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [Issues](https://github.com/Sarthaksenpai7xd/KRACK-LIVE/issues)
+[Changelog](CHANGELOG.md) · [Install Guide](INSTALL.md) · [Features](FEATURES.md) · [Known Limitations](KNOWN_LIMITATIONS.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [Issues](https://github.com/Sarthaksenpai7xd/KRACK-LIVE/issues)

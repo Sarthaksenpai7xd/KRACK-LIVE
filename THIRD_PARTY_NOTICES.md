@@ -1,7 +1,15 @@
-# Packaged dependencies
+# Third-Party Notices — KRACK
 
-The Windows beta includes Microsoft Visual C++ 2022 x64 runtime files: msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll, copied from the installed Visual Studio VC143 redistributable directory. These Microsoft components retain their vendor terms and signatures; they are not covered by an as-yet unselected project license.
+KRACK source code is licensed under the [MIT License](LICENSE).
 
-Windows/Media Foundation/Direct3D are operating-system dependencies, not bundled codecs. Original video wallpapers are not packaged. The approved UI screenshot depicts a user-supplied wallpaper; confirm permission to publish that screenshot before making the repository public.
+## Rust & Runtime Dependencies
 
-The project's software license remains an owner decision. This notice does not choose or change it.
+Release binaries are compiled on `x86_64-pc-windows-msvc` with the static C runtime (`+crt-static`) and do not bundle `msvcp140.dll`, `vcruntime140.dll`, or `WebView2Loader.dll`. Linked Rust crates (including `windows-rs`) retain their own licenses, listed in [packaging/rust/RUST_THIRD_PARTY_NOTICES.md](packaging/rust/RUST_THIRD_PARTY_NOTICES.md).
+
+## Operating-System Components
+
+Direct3D 11, Direct2D, DirectWrite, DXGI, Media Foundation, Windows Imaging Component (WIC), and the optional Microsoft Edge WebView2 Runtime are operating-system components and are not bundled with KRACK.
+
+## Bundled Font Asset
+
+- `crates/krack-win/assets/Anurati.otf` — Anurati font by Emmeran Richard, used for `#1 Mond Clock` / `#2 Mond Vertical Clock`. This asset retains its original author's font terms and is not relicensed under the MIT License; commercial redistribution requires permission or a license from the font author.

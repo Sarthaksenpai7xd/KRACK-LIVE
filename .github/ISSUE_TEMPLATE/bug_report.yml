@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug, visual glitch, or crash in KRACK
+labels: [bug]
+body:
+  - type: input
+    id: krack_version
+    attributes:
+      label: KRACK version
+      placeholder: e.g. 2.2.1
+    validations:
+      required: true
+  - type: input
+    id: windows_build
+    attributes:
+      label: Windows version & build (run `winver`)
+      placeholder: e.g. Windows 11 26H2 (Build 26300)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Studio (Wallpapers / Playback / Optimizer)
+        - Taskbar / System Tray / Menus
+        - Start Menu / Panels / Explorer
+        - Dynamic Island
+        - Desktop Widgets
+        - Setup / Updater / Uninstall
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitors & scaling (optional)
+      placeholder: e.g. 1920x1080 @ 100%, 2560x1440 @ 125%
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      description: Include expected behavior, actual behavior, and screenshots if helpful.
+    validations:
+      required: true

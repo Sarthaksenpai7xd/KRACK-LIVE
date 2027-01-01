@@ -19,9 +19,10 @@ When changing packaging or setup wizard code, run the end-to-end packaging check
 
 ```powershell
 $head = (git rev-parse HEAD).Trim()
-./tools/krack/package-rust.ps1 -BinaryDirectory target\release -Destination dist\dev\KRACK-1.0.0 -Version '1.0.0'
-./tools/krack/build-setup.ps1 -PackageZip dist\dev\KRACK-1.0.0-windows-x64.zip -OutputExe dist\dev\KRACK-1.0.0-Setup.exe
-./tools/krack/check-package.ps1 -PackageZip dist\dev\KRACK-1.0.0-windows-x64.zip -SetupExe dist\dev\KRACK-1.0.0-Setup.exe -ExpectCommit $head -ExpectVersion '1.0.0'
+$ver = '2.2.1'
+./tools/krack/package-rust.ps1 -BinaryDirectory target\release -Destination "dist\dev\KRACK-$ver" -Version $ver
+./tools/krack/build-setup.ps1 -PackageZip "dist\dev\KRACK-$ver-windows-x64.zip" -OutputExe "dist\dev\KRACK-$ver-Setup.exe"
+./tools/krack/check-package.ps1 -PackageZip "dist\dev\KRACK-$ver-windows-x64.zip" -SetupExe "dist\dev\KRACK-$ver-Setup.exe" -ExpectCommit $head -ExpectVersion $ver
 ```
 
 ## Guidelines
