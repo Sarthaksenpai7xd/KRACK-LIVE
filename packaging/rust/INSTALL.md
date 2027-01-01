@@ -1,11 +1,11 @@
-# Install KRACK 2.2.0
+# Install KRACK 2.2.1
 
 Builds without a trusted Authenticode signature are unsigned. Compare SHA-256
 digests against SHA256SUMS.txt or package.json before installing.
 
 ## Install and use
 
-1. Run `KRACK-2.2.0-Setup.exe` for the guided per-user installer, OR extract the
+1. Run `KRACK-2.2.1-Setup.exe` for the guided per-user installer, OR extract the
    pure native, script-free ZIP and launch `KRACK.exe` directly for portable
    use (keep `KRACK.Runtime.exe` beside it). No `.cmd`/`.ps1` scripts or
    administrator rights are required.
@@ -31,4 +31,4 @@ automatically. Uninstall from Windows Settings > Apps or `KRACK.exe --uninstall`
 
 Every file listed in `package.json` includes a recorded SHA-256 digest (zero
 bundled scripts). Verify the installer payload standalone with
-`KRACK-2.2.0-Setup.exe --verify-payload`.
+`KRACK-2.2.1-Setup.exe --verify-payload`.

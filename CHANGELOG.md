@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1 — Clean Install Full Wipe & Shell WinUI 3 Attach
+
+- **True Clean Install (`tools/krack/SetupWizard.cs`):** Removed the `Library` and `posters` skip from `ClearAppDataForCleanInstall` so Clean Install wipes everything under `%LOCALAPPDATA%\KRACK` (matching Clean Uninstall), and updated the checkbox description accordingly.
+- **Win11 Shell WinUI 3 Attach (`crates/krack-win/src/explorer.rs`):** Included `shell_pid` in `open_pids` via `merge_explorer_target_pids` so the WinUI 3 Explorer helper attaches to the shell `explorer.exe` host (`Progman` / `XamlExplorerHostIslandWindow_WASDK` / `Microsoft.UI.Content.PopupWindowSiteBridge`) even when no `CabinetWClass` File Explorer window is open.
+
 ## 2.2.0 — Dynamic Island Overhaul, 4K Wallpapers, `#1–#17` Widgets & Win11 Context Menus
 
 - **Dynamic Island Overhaul (`krack-win/src/top_bar.rs`, `krack-ui/src/render.rs`):**
