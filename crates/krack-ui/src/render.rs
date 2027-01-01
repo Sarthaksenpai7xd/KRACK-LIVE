@@ -8,10 +8,10 @@ use crate::canvas::Canvas;
 use crate::layout::{
     Rect, Scene, BTN_DESKTOP_TAB_EXPLORER, BTN_DESKTOP_TAB_PANELS, BTN_DESKTOP_THEME_BASE,
     BTN_LIB_SHUFFLE, BTN_PNL_STYLE_BASE, BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL,
-    BTN_PREF_PROF_ADAPTIVE, BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK,
-    BTN_PREF_THEME_WHITE, BTN_TOPBAR_PREVIEW_MODE, BTN_WGT_COLOR_ALL, BTN_WGT_COLOR_DATE,
-    BTN_WGT_COLOR_DAY, BTN_WGT_COLOR_RESET, BTN_WGT_COLOR_TIME, BTN_WGT_CONFIGURE,
-    DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU, DESKTOP_TAB_TOP_BAR,
+    BTN_PREF_PROF_ADAPTIVE, BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO,
+    BTN_TOPBAR_PREVIEW_MODE, BTN_WGT_COLOR_ALL, BTN_WGT_COLOR_DATE, BTN_WGT_COLOR_DAY,
+    BTN_WGT_COLOR_TIME, DESKTOP_TAB_EXPLORER, DESKTOP_TAB_SHELL_PANELS, DESKTOP_TAB_START_MENU,
+    DESKTOP_TAB_TOP_BAR,
     DESKTOP_TAB_TOP_BAR_BEHAVIOR, INSPECTOR_TAB_ADJUST, LIBRARY_ROW_HEIGHT, PAGE_DESKTOP,
     PAGE_PREFERENCES, PAGE_WALLPAPER, PAGE_WIDGETS, PREFS_TAB_AUTOMATION,
 };
@@ -278,10 +278,6 @@ pub(crate) struct UiPalette {
     pub selected_text: u32,
 }
 
-const fn invert_rgb(c: u32) -> u32 {
-    0x00FF_FFFF ^ (c & 0x00FF_FFFF)
-}
-
 pub(crate) const DARK_PALETTE: UiPalette = UiPalette {
     dark: true,
     bg: 0x0B0B0B,
@@ -297,28 +293,9 @@ pub(crate) const DARK_PALETTE: UiPalette = UiPalette {
     selected_text: 0xFFFFFF,
 };
 
-pub(crate) const WHITE_PALETTE: UiPalette = UiPalette {
-    dark: false,
-    bg: invert_rgb(DARK_PALETTE.bg),
-    panel: invert_rgb(DARK_PALETTE.panel),
-    raised: invert_rgb(DARK_PALETTE.raised),
-    text: invert_rgb(DARK_PALETTE.text),
-    text2: invert_rgb(DARK_PALETTE.text2),
-    border: invert_rgb(DARK_PALETTE.border),
-    faint: invert_rgb(DARK_PALETTE.faint),
-    inv_text: invert_rgb(DARK_PALETTE.inv_text),
-    selected_fill: invert_rgb(DARK_PALETTE.selected_fill),
-    selected_border: invert_rgb(DARK_PALETTE.selected_border),
-    selected_text: invert_rgb(DARK_PALETTE.selected_text),
-};
-
 #[inline]
-pub(crate) const fn ui_palette(dark: bool) -> UiPalette {
-    if dark {
-        DARK_PALETTE
-    } else {
-        WHITE_PALETTE
-    }
+pub(crate) const fn ui_palette(_dark: bool) -> UiPalette {
+    DARK_PALETTE
 }
 
 /// Shared selected-state token reused by nav buttons, tabs, segments, tiles, lists, and CTAs.
@@ -356,15 +333,6 @@ const PALETTE: &[(&str, u32)] = &[
     ("DARK_SEL_FILL", DARK_PALETTE.selected_fill),
     ("DARK_SEL_BORDER", DARK_PALETTE.selected_border),
     ("DARK_SEL_TEXT", DARK_PALETTE.selected_text),
-    ("WHITE_BG", WHITE_PALETTE.bg),
-    ("WHITE_PANEL", WHITE_PALETTE.panel),
-    ("WHITE_RAISED", WHITE_PALETTE.raised),
-    ("WHITE_TEXT", WHITE_PALETTE.text),
-    ("WHITE_TEXT2", WHITE_PALETTE.text2),
-    ("WHITE_BORDER", WHITE_PALETTE.border),
-    ("WHITE_SEL_FILL", WHITE_PALETTE.selected_fill),
-    ("WHITE_SEL_BORDER", WHITE_PALETTE.selected_border),
-    ("WHITE_SEL_TEXT", WHITE_PALETTE.selected_text),
 ];
 
 fn whisper_divider_pal(c: &mut Canvas, x1: f32, y: f32, x2: f32, pal: &UiPalette) {
@@ -1682,6 +1650,38 @@ fn mini_power_icon(c: &mut Canvas, cx: f32, cy: f32, r: f32, rgb: u32, alpha: f3
     c.line_rgba(cx, cy - r - 1.2, cx, cy, rgb, alpha, 1.25);
 }
 
+fn draw_switch_track(c: &mut Canvas, track: Rect, on: bool, enabled: bool, pal: &UiPalette) {
+    let rad = track.h * 0.5;
+    if on {
+        let track_rgb = if enabled { 0xEAEAEA } else { pal.faint };
+        c.fill(track, track_rgb, rad);
+        if enabled {
+            c.border_rgba(track, 0xFFFFFF, 0.9, 1.0, rad);
+        }
+    } else {
+        c.fill(track, 0x111113, rad);
+        c.border(track, if enabled { pal.faint } else { pal.border }, 1.15, rad);
+    }
+    let kx = if on {
+        track.right() - track.h * 0.5
+    } else {
+        track.x + track.h * 0.5
+    };
+    let kr = (track.h * 0.32).max(6.2);
+    c.dot(
+        kx,
+        track.y + track.h * 0.5,
+        kr,
+        if !enabled {
+            if on { pal.panel } else { pal.border }
+        } else if on {
+            pal.bg
+        } else {
+            pal.text2
+        },
+    );
+}
+
 fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool, pal: &UiPalette) {
     let track_w = 36.0;
     let track_h = 20.0;
@@ -1691,30 +1691,7 @@ fn switch_control(c: &mut Canvas, r: Rect, on: bool, enabled: bool, pal: &UiPale
         track_w,
         track_h,
     );
-    if on && enabled {
-        draw_selected_state(c, track, pal, track_h * 0.5, false);
-    } else {
-        c.fill(track, pal.panel, track_h * 0.5);
-        c.border(track, pal.border, 1.0, track_h * 0.5);
-    }
-    let kx = track.x
-        + if on {
-            track_w - track_h * 0.5
-        } else {
-            track_h * 0.5
-        };
-    c.dot(
-        kx,
-        track.y + track_h * 0.5,
-        6.2,
-        if !enabled {
-            pal.faint
-        } else if on {
-            pal.selected_text
-        } else {
-            pal.text2
-        },
-    );
+    draw_switch_track(c, track, on, enabled, pal);
 }
 
 pub fn telemetry_pill_w(telemetry: &str, update_version: &str, s: &Scene, header_right: f32) -> f32 {
@@ -2708,10 +2685,9 @@ pub fn content(c: &mut Canvas, s: &Scene, v: &View, right: bool) {
                     eyebrow_pal(c, "ONE-CLICK PROFILES", Rect::new(pad, 23.0, iw, 12.0), &pal);
                     whisper_divider_pal(c, pad, 184.0, pad + iw, &pal);
                     let lbl_col = (iw * 0.44).round();
-                    c.label("Theme", Rect::new(pad, 198.0, lbl_col - 10.0, 28.0), 11.5, pal.text2, false, false);
                     let rules = ["Active Preset", "Fullscreen App", "Focused App", "Covered Desktop", "Battery Saver"];
                     for (idx, name) in rules.iter().enumerate() {
-                        let y = 236.0 + idx as f32 * 36.0;
+                        let y = 198.0 + idx as f32 * 36.0;
                         c.label(name, Rect::new(pad, y, lbl_col - 10.0, 28.0), 11.5, pal.text2, false, false);
                     }
                 } else {
@@ -2742,8 +2718,6 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (628..=630).contains(&v.id);
     let segmented_pill = (196..=198).contains(&v.id)
         || v.id == BTN_LIB_SHUFFLE
-        || v.id == BTN_PREF_THEME_DARK
-        || v.id == BTN_PREF_THEME_WHITE
         || (256..=259).contains(&v.id)
         || (270..=271).contains(&v.id)
         || (273..=276).contains(&v.id)
@@ -2760,12 +2734,9 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         || (792..=797).contains(&v.id)
         || (801..=806).contains(&v.id)
         || v.id == 633
-        || v.id == 501
         || (503..=507).contains(&v.id)
         || v.id == 691
         || v.id == 539
-        || v.id == BTN_WGT_CONFIGURE
-        || v.id == BTN_WGT_COLOR_RESET
         || (518..=521).contains(&v.id);
 
     // 1. Left Rail Navigation
@@ -2782,7 +2753,9 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
         if v.selected && !v.skip_selected_bg {
             draw_selected_state(c, r, &pal, 12.0, v.focus);
         } else if !v.selected && v.hover {
-            c.fill(r, pal.raised, 12.0);
+            // Subtle hover whisper clearly distinct from selected_fill so nav slide never shows double active pills.
+            c.fill(r, 0x1B1B1D, 12.0);
+            c.border(r, 0x2A2A2E, 1.0, 12.0);
         }
         if v.focus {
             c.border(r, pal.selected_border, 1.1, 12.0);
@@ -2841,8 +2814,9 @@ pub fn button(c: &mut Canvas, r: Rect, v: &Component) {
     if segmented_pill {
         if v.selected && v.enabled && !v.skip_selected_bg {
             draw_selected_state(c, r, &pal, 8.0, v.focus);
-        } else if !v.selected && v.hover && v.enabled {
-            c.fill(r, pal.raised, 8.0);
+        } else if !v.selected && v.enabled {
+            c.fill(r, if v.hover { 0x1D1D20 } else { 0x121214 }, 8.0);
+            c.border(r, if v.hover { 0x45454A } else { pal.border }, 1.0, 8.0);
         }
         if v.focus {
             c.border(r, pal.selected_border, 1.0, 8.0);
@@ -3161,14 +3135,7 @@ fn draw_mono_switch(c: &mut Canvas, rx: f32, cy: f32, on: bool, enabled: bool, p
     let sw = 38.0;
     let sh = 20.0;
     let track = Rect::new(rx - sw, cy - sh * 0.5, sw, sh);
-    if on && enabled {
-        draw_selected_state(c, track, pal, sh * 0.5, false);
-    } else {
-        c.fill(track, pal.panel, sh * 0.5);
-        c.border(track, pal.border, 1.0, sh * 0.5);
-    }
-    let kx = if on && enabled { track.right() - 10.0 } else { track.x + 10.0 };
-    c.dot(kx, cy, 6.5, if !enabled { pal.faint } else if on { pal.selected_text } else { pal.text2 });
+    draw_switch_track(c, track, on, enabled, pal);
 }
 
 pub struct WebUrlModalLayout {
@@ -3571,7 +3538,7 @@ pub fn update_modal(
 
 #[cfg(test)]
 mod tests {
-    use super::{DARK_PALETTE, PALETTE, WHITE_PALETTE};
+    use super::{DARK_PALETTE, PALETTE};
 
     #[test]
     fn palette_forbids_purple_violet_and_yellow() {
@@ -3593,12 +3560,8 @@ mod tests {
         assert_eq!(DARK_PALETTE.raised, 0x242424);
         assert_eq!(DARK_PALETTE.text, 0xF2F2F2);
         assert_eq!(DARK_PALETTE.text2, 0x8A8A8A);
-        assert_eq!(WHITE_PALETTE.bg, 0xF4F4F4);
-        assert_eq!(WHITE_PALETTE.panel, 0xE9E9E9);
-        assert_eq!(WHITE_PALETTE.raised, 0xDBDBDB);
-        assert_eq!(WHITE_PALETTE.text, 0x0D0D0D);
-        assert_eq!(WHITE_PALETTE.text2, 0x757575);
         assert_eq!(DARK_PALETTE.selected_fill, 0x242424);
+        assert_eq!(super::ui_palette(false).bg, DARK_PALETTE.bg);
         for &(name, color) in PALETTE {
             let r = (color >> 16) & 0xFF;
             let g = (color >> 8) & 0xFF;
@@ -3777,18 +3740,11 @@ mod tests {
     }
 
     #[test]
-    fn dark_and_white_themes_render_distinct_monochrome_chrome() {
+    fn dark_theme_and_toggles_render_high_contrast_monochrome() {
         let dark = super::ui_palette(true);
-        let white = super::ui_palette(false);
-        assert_ne!(dark.bg, white.bg);
-        assert_eq!(dark.bg ^ 0x00FF_FFFF, white.bg);
-        assert_eq!(dark.panel ^ 0x00FF_FFFF, white.panel);
-        assert_eq!(dark.raised ^ 0x00FF_FFFF, white.raised);
-        assert_eq!(dark.text ^ 0x00FF_FFFF, white.text);
-        assert_eq!(dark.text2 ^ 0x00FF_FFFF, white.text2);
-        assert_eq!(dark.selected_fill ^ 0x00FF_FFFF, white.selected_fill);
+        assert_eq!(dark.bg, super::ui_palette(false).bg);
 
-        let render_sample = |dark_theme: bool| {
+        let render_sample = |toggle_on: bool| {
             let mut dib = krack_win::widget_render::WidgetDib::new(640, 380).expect("dib");
             let mut canvas = crate::canvas::Canvas::new();
             let bounds = windows::Win32::Foundation::RECT {
@@ -3802,17 +3758,18 @@ mod tests {
             let mut v = super::View::default();
             v.page = crate::layout::PAGE_PREFERENCES;
             v.prefs_tab = crate::layout::PREFS_TAB_GENERAL;
-            v.dark_theme = dark_theme;
+            v.dark_theme = true;
             super::shell(&mut canvas, &s, &v);
             let btn = super::Component {
-                id: crate::layout::BTN_PREF_THEME_DARK,
-                label: if dark_theme { "Dark" } else { "White" }.into(),
+                id: 147,
+                label: "Start with Windows".into(),
                 enabled: true,
-                selected: true,
-                dark: dark_theme,
+                selected: toggle_on,
+                toggle: true,
+                dark: true,
                 ..Default::default()
             };
-            super::button(&mut canvas, crate::layout::Rect::new(200.0, 120.0, 120.0, 30.0), &btn);
+            super::button(&mut canvas, crate::layout::Rect::new(200.0, 120.0, 240.0, 28.0), &btn);
             assert!(canvas.end());
             let bytes = dib.bytes_mut();
             let mut h = 0xcbf29ce484222325u64;

@@ -4,7 +4,7 @@ use crate::layout::{
     BTN_DESKTOP_THEME_BASE, BTN_EXP_DRIVE_BASE, BTN_EXP_ICON_BASE, BTN_EXP_RESTORE, BTN_FOOTER_AUTO_OPT,
     BTN_LIB_NEXT, BTN_LIB_SHUFFLE, BTN_PNL_RESTORE, BTN_PNL_STYLE_BASE, BTN_PNL_TILE_BASE,
     BTN_PREFS_TAB_AUTOMATION, BTN_PREFS_TAB_GENERAL, BTN_PREF_PROF_ADAPTIVE,
-    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO, BTN_PREF_THEME_DARK, BTN_PREF_THEME_WHITE,
+    BTN_PREF_PROF_CINEMA, BTN_PREF_PROF_ECO,
     BTN_REMOVE_DUPLICATES, BTN_TB_STYLE_ACRYLIC, BTN_TB_STYLE_BLUR, BTN_TB_STYLE_OPAQUE,
     BTN_TOPBAR_GLOW_CUSTOM,
     BTN_TOPBAR_HOTKEY, BTN_TOPBAR_HOTKEY_CLEAR, BTN_TOPBAR_MOVEPOS_BASE, BTN_TOPBAR_POS_BASE,
@@ -154,7 +154,7 @@ fn step_slide_slot(current: f32, target: f32, dt_secs: f32) -> f32 {
     if diff.abs() <= 0.004 {
         target
     } else {
-        let alpha = 1.0 - (-24.0 * dt_secs.clamp(0.001, 0.05)).exp();
+        let alpha = 1.0 - (-30.0 * dt_secs.clamp(0.001, 0.033)).exp();
         current + diff * alpha
     }
 }
@@ -1453,8 +1453,6 @@ fn control_specs() -> Vec<(Kind, &'static str, i32)> {
         (Kind::Button, "Adaptive", BTN_PREF_PROF_ADAPTIVE),
         (Kind::Button, "Eco", BTN_PREF_PROF_ECO),
         (Kind::Button, "Cinema", BTN_PREF_PROF_CINEMA),
-        (Kind::Button, "Dark", BTN_PREF_THEME_DARK),
-        (Kind::Button, "White", BTN_PREF_THEME_WHITE),
         (Kind::Button, "Preview: Expanded", BTN_TOPBAR_PREVIEW_MODE),
         (Kind::Button, "Start", BTN_DESKTOP_TAB_SM),
         (Kind::Button, "Panels", BTN_DESKTOP_TAB_PANELS),
@@ -2154,15 +2152,15 @@ impl App {
                 }
             }
         }
-        if self.page == layout::PAGE_WIDGETS {
-            self.ensure_wgt_previews();
-        } else if !self.wgt_thumbs.is_empty() || self.wgt_preview_still.is_some() {
-            self.clear_widget_previews();
-        }
-        if self.page == PAGE_DESKTOP
-            && matches!(self.desktop_tab, DESKTOP_TAB_TASKBAR | DESKTOP_TAB_START_MENU)
-        {
-            self.ensure_shell_preview_icons();
+        // Defer heavy D2D preview generation while a tab/nav slide transition is active so frames stay silky.
+        if !self.anim_active() {
+            if self.page == layout::PAGE_WIDGETS {
+                self.ensure_wgt_previews();
+            } else if self.page == PAGE_DESKTOP
+                && matches!(self.desktop_tab, DESKTOP_TAB_TASKBAR | DESKTOP_TAB_START_MENU)
+            {
+                self.ensure_shell_preview_icons();
+            }
         }
         self.popup = 0;
         self.sync_update_badge();
@@ -2347,7 +2345,7 @@ impl App {
                 if self.anim_last_step.is_none() {
                     self.anim_last_step = Some(Instant::now());
                 }
-                let _ = SetTimer(Some(self.window), TIMER_ANIM, 16, None);
+                let _ = SetTimer(Some(self.window), TIMER_ANIM, 10, None);
             } else {
                 let _ = KillTimer(Some(self.window), TIMER_ANIM);
                 if !self.anim_active() {
@@ -2931,7 +2929,7 @@ impl App {
             .set("path", self.path.clone())
             .set("output", self.selected_output.clone())
             .set("fit", self.fit.clone())
-            .set("ui_theme", if self.dark_theme { "dark" } else { "white" })
+            .set("ui_theme", "dark")
             .set("rotation", f64::from(self.rotation))
             .set("monitor_mode", self.monitor_mode.clone())
             .set("settings", self.settings.json());
@@ -2998,7 +2996,7 @@ impl App {
             self.path = text(selection, "path", "");
             self.selected_output = text(selection, "output", "");
             self.fit = text(selection, "fit", "fill");
-            self.dark_theme = text(selection, "ui_theme", "dark") != "white";
+            self.dark_theme = true;
             let rot = number(selection, "rotation") as u16;
             self.rotation = if matches!(rot, 0 | 90 | 180 | 270) { rot } else { 0 };
             let mode = text(selection, "monitor_mode", "per-monitor");
@@ -3472,8 +3470,6 @@ impl App {
             BTN_PREF_PROF_ADAPTIVE,
             BTN_PREF_PROF_ECO,
             BTN_PREF_PROF_CINEMA,
-            BTN_PREF_THEME_DARK,
-            BTN_PREF_THEME_WHITE,
             BTN_TOPBAR_PREVIEW_MODE,
             BTN_TOPBAR_SUBTAB_STYLE,
             BTN_TOPBAR_SUBTAB_BEHAVIOR,
@@ -5516,8 +5512,6 @@ impl App {
                         && self.control(PRESET_COMBO).map(|c| c.selected) == Some(1))
                     || (widget.id == BTN_PREF_PROF_CINEMA
                         && self.control(PRESET_COMBO).map(|c| c.selected) == Some(2))
-                    || (widget.id == BTN_PREF_THEME_DARK && self.dark_theme)
-                    || (widget.id == BTN_PREF_THEME_WHITE && !self.dark_theme)
                     || (widget.id == BTN_TOPBAR_PREVIEW_MODE && self.top_bar_preview_expanded)
                     || TOP_BAR_MODES.iter().enumerate().any(|(i, &(m, _))| {
                         TOPBAR_MODE_IDS.get(i).copied() == Some(widget.id) && self.top_bar.mode == m
@@ -6298,6 +6292,18 @@ impl App {
                         self.repaint_now();
                     } else {
                         self.sync_anim_timer();
+                        if self.page == layout::PAGE_WIDGETS {
+                            self.ensure_wgt_previews();
+                        } else if self.page == PAGE_DESKTOP
+                            && matches!(
+                                self.desktop_tab,
+                                DESKTOP_TAB_TASKBAR | DESKTOP_TAB_START_MENU
+                            )
+                        {
+                            self.ensure_shell_preview_icons();
+                        } else if self.page == layout::PAGE_PREFERENCES && !self.busy {
+                            self.job("startup-query", false);
+                        }
                         self.repaint();
                     }
                 } else if w.0 == TIMER_UPDATE_GLOW {
@@ -7120,7 +7126,7 @@ impl App {
                 self.place();
                 self.sync_anim_timer();
                 self.repaint_now();
-                if self.page == layout::PAGE_PREFERENCES && !self.busy {
+                if self.page == layout::PAGE_PREFERENCES && !self.anim_active() && !self.busy {
                     self.job("startup-query", false);
                 }
                 return;
@@ -7130,16 +7136,6 @@ impl App {
                 self.place();
                 self.sync_anim_timer();
                 self.repaint_now();
-                return;
-            }
-            if id == BTN_PREF_THEME_DARK || id == BTN_PREF_THEME_WHITE {
-                let dark = id == BTN_PREF_THEME_DARK;
-                if self.dark_theme != dark {
-                    self.dark_theme = dark;
-                    self.apply_dark_chrome();
-                    self.save();
-                    self.repaint_now();
-                }
                 return;
             }
             if id == BTN_PREFS_TAB_GENERAL || id == BTN_PREFS_TAB_AUTOMATION {
@@ -12078,8 +12074,6 @@ mod wiring_tests {
             BTN_PREF_PROF_ADAPTIVE,
             BTN_PREF_PROF_ECO,
             BTN_PREF_PROF_CINEMA,
-            BTN_PREF_THEME_DARK,
-            BTN_PREF_THEME_WHITE,
             BTN_TOPBAR_PREVIEW_MODE,
             CHK_TOPBAR_ENABLED,
             BTN_TOPBAR_RESTORE,
