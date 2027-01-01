@@ -1,5 +1,5 @@
-//! Lazy on-demand data providers for active desktop widgets (`#64 Top Processes`,
-//! `#65 GitHub Contributions`, `#66 CPU Core Matrix`). Workers stay dormant (0% CPU,
+//! Lazy on-demand data providers for active desktop widgets (`#15 Top Processes`,
+//! `#16 GitHub Contributions`, `#17 CPU Core Matrix`). Workers stay dormant (0% CPU,
 //! 0 threads) until an active desktop widget enables them.
 
 use crate::strings::to_wide;
@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-// ---------- Top Processes Monitor (`#64`) ----------
+// ---------- Top Processes Monitor (`#15`) ----------
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProcessEntry {
@@ -142,7 +142,7 @@ impl ProcessMonitor {
     }
 }
 
-// ---------- Per-Core CPU Grid via Dynamic ntdll.dll (`#66`) ----------
+// ---------- Per-Core CPU Grid via Dynamic ntdll.dll (`#17`) ----------
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -213,7 +213,7 @@ impl CpuCoreGridProvider {
     }
 }
 
-// ---------- Lazy GitHub Contributions Fetcher (`#65`) ----------
+// ---------- Lazy GitHub Contributions Fetcher (`#16`) ----------
 
 #[derive(Default)]
 struct ExtNetShared {

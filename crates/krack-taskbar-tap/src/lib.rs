@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 54;
+pub const TAP_SHARED_VERSION: u32 = 55;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -12426,7 +12426,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 54);
+        assert_eq!(TAP_SHARED_VERSION, 55);
         let mut fly_cfg = TapConfigSnapshot {
             enabled: true,
             mode: TAP_MODE_CLEAR,

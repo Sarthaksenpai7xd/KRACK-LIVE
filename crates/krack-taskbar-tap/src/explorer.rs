@@ -864,6 +864,17 @@ fn explorer_address_pill_colors(cfg: &ExplorerCfg) -> (u32, u32) {
     }
 }
 
+fn explorer_context_menu_colors(cfg: &ExplorerCfg) -> (u32, u32) {
+    if cfg.wallpaper_is_light {
+        let a = ((cfg.opacity.max(55) + 15).min(96) * 255 / 100).clamp(150, 245);
+        ((a << 24) | 0xF2_F2F4, 0x2E00_0000)
+    } else {
+        let base = smooth_explorer_tint_rgb(cfg.adaptive_tint_rgb);
+        let a = (cfg.opacity.max(62) * 255 / 100).clamp(158, 242);
+        ((a << 24) | base, 0x38FF_FFFF)
+    }
+}
+
 unsafe fn get_window_class(hwnd: HWND) -> String {
     if hwnd.0.is_null() {
         return String::new();
@@ -2846,12 +2857,30 @@ pub(crate) enum ExplorerXamlKind {
     CommandBar,
     CommandSeparator,
     NavPill,
+    ContextMenuControl,
+    ContextMenuBorder,
 }
 
 pub(crate) fn classify_explorer_xaml_node(
     elem_type: &str,
     elem_name: &str,
 ) -> Option<ExplorerXamlKind> {
+    if elem_type.ends_with("MenuFlyoutPresenter")
+        || elem_type.ends_with("CommandBarFlyoutCommandBar")
+    {
+        return Some(ExplorerXamlKind::ContextMenuControl);
+    }
+    if elem_type.ends_with("Border")
+        && matches!(
+            elem_name,
+            "PopupBorder"
+                | "OverflowPopupBackground"
+                | "MenuFlyoutBorder"
+                | "CommandBarFlyoutBackground"
+        )
+    {
+        return Some(ExplorerXamlKind::ContextMenuBorder);
+    }
     if elem_type.ends_with("Grid") && matches!(elem_name, "TabContainerGrid" | "NavigationBarControlGrid") {
         return Some(ExplorerXamlKind::ChromePanelBand);
     }
@@ -2918,6 +2947,13 @@ pub(crate) fn classify_explorer_xaml_node_with_parent(
 ) -> Option<ExplorerXamlKind> {
     if let Some(kind) = classify_explorer_xaml_node(elem_type, elem_name) {
         return Some(kind);
+    }
+    if elem_type.ends_with("Border")
+        && elem_name == "BackgroundBorder"
+        && (parent_type.ends_with("MenuFlyoutPresenter")
+            || parent_type.ends_with("CommandBarFlyoutCommandBar"))
+    {
+        return Some(ExplorerXamlKind::ContextMenuBorder);
     }
     if (elem_type.ends_with("Grid") || elem_type.ends_with("Border"))
         && matches!(
@@ -3223,10 +3259,14 @@ unsafe fn mux_capture_orig(t: &mut SavedMuxTarget, p: &MuxDpPtrs) {
         ExplorerXamlKind::CommandBar | ExplorerXamlKind::ChromeCommandBand => {
             t.orig_cbg = snap(p.ctrl_bg);
         }
-        ExplorerXamlKind::AddressSearchPill => {
+        ExplorerXamlKind::AddressSearchPill | ExplorerXamlKind::ContextMenuBorder => {
             t.orig_bg = snap(p.border_bg);
             t.orig_bb = snap(p.border_brush);
             t.orig_cr = snap(p.border_corner);
+        }
+        ExplorerXamlKind::ContextMenuControl => {
+            t.orig_cbg = snap(p.ctrl_bg);
+            t.orig_cr = snap(p.ctrl_corner);
         }
         ExplorerXamlKind::TabItem | ExplorerXamlKind::NavPill => {
             t.orig_cr = snap(p.ctrl_corner);
@@ -3267,10 +3307,14 @@ unsafe fn mux_restore_target(t: &mut SavedMuxTarget, p: &MuxDpPtrs) {
         ExplorerXamlKind::TabBottomLine | ExplorerXamlKind::CommandSeparator => {
             restore(p.ui_opacity, t.orig_op);
         }
-        ExplorerXamlKind::AddressSearchPill => {
+        ExplorerXamlKind::AddressSearchPill | ExplorerXamlKind::ContextMenuBorder => {
             restore(p.border_bg, t.orig_bg);
             restore(p.border_brush, t.orig_bb);
             restore(p.border_corner, t.orig_cr);
+        }
+        ExplorerXamlKind::ContextMenuControl => {
+            restore(p.ctrl_bg, t.orig_cbg);
+            restore(p.ctrl_corner, t.orig_cr);
         }
         ExplorerXamlKind::TabItem | ExplorerXamlKind::NavPill => {
             restore(p.ctrl_corner, t.orig_cr);
@@ -3360,8 +3404,12 @@ unsafe fn mux_apply_target(t: &mut SavedMuxTarget, p: &MuxDpPtrs, cfg: &Explorer
                 return false;
             }
         }
-        ExplorerXamlKind::AddressSearchPill => {
-            let (tint, rim) = explorer_address_pill_colors(cfg);
+        ExplorerXamlKind::AddressSearchPill | ExplorerXamlKind::ContextMenuBorder => {
+            let (tint, rim) = if t.kind == ExplorerXamlKind::ContextMenuBorder {
+                explorer_context_menu_colors(cfg)
+            } else {
+                explorer_address_pill_colors(cfg)
+            };
             if !p.border_bg.is_null() {
                 let b = mux_solid_brush(tint);
                 if !b.is_null() {
@@ -3381,6 +3429,23 @@ unsafe fn mux_apply_target(t: &mut SavedMuxTarget, p: &MuxDpPtrs, cfg: &Explorer
                 let rv = mux_ensure_corner_box(rad, p.border_corner);
                 if !rv.is_null() {
                     applied |= (do_vtbl.set_value)(t.do_ptr, p.border_corner, rv).is_ok();
+                }
+            }
+        }
+        ExplorerXamlKind::ContextMenuControl => {
+            let (tint, _) = explorer_context_menu_colors(cfg);
+            if !p.ctrl_bg.is_null() {
+                let b = mux_solid_brush(tint);
+                if !b.is_null() {
+                    applied |= (do_vtbl.set_value)(t.do_ptr, p.ctrl_bg, b).is_ok();
+                    com_release(b);
+                }
+            }
+            if !p.ctrl_corner.is_null() && !p.border_corner.is_null() && cfg.corner_radius > 0 {
+                let rad = cfg.corner_radius.min(18);
+                let rv = mux_ensure_corner_box(rad, p.border_corner);
+                if !rv.is_null() {
+                    applied |= (do_vtbl.set_value)(t.do_ptr, p.ctrl_corner, rv).is_ok();
                 }
             }
         }
@@ -4452,6 +4517,62 @@ mod tests {
             ),
             Some(ExplorerXamlKind::RootTransparent)
         );
+        assert_eq!(
+            classify_explorer_xaml_node(
+                "Microsoft.UI.Xaml.Controls.MenuFlyoutPresenter",
+                "FlyoutPresenter",
+            ),
+            Some(ExplorerXamlKind::ContextMenuControl)
+        );
+        assert_eq!(
+            classify_explorer_xaml_node(
+                "Microsoft.UI.Xaml.Controls.CommandBarFlyoutCommandBar",
+                "PrimaryItemsRoot",
+            ),
+            Some(ExplorerXamlKind::ContextMenuControl)
+        );
+        for border_name in [
+            "PopupBorder",
+            "OverflowPopupBackground",
+            "MenuFlyoutBorder",
+            "CommandBarFlyoutBackground",
+        ] {
+            assert_eq!(
+                classify_explorer_xaml_node("Microsoft.UI.Xaml.Controls.Border", border_name),
+                Some(ExplorerXamlKind::ContextMenuBorder)
+            );
+        }
+        assert_eq!(
+            classify_explorer_xaml_node_with_parent(
+                "Microsoft.UI.Xaml.Controls.Border",
+                "BackgroundBorder",
+                "Microsoft.UI.Xaml.Controls.MenuFlyoutPresenter",
+                "",
+            ),
+            Some(ExplorerXamlKind::ContextMenuBorder)
+        );
+        assert_eq!(
+            classify_explorer_xaml_node_with_parent(
+                "Microsoft.UI.Xaml.Controls.Border",
+                "BackgroundBorder",
+                "Microsoft.UI.Xaml.Controls.CommandBarFlyoutCommandBar",
+                "",
+            ),
+            Some(ExplorerXamlKind::ContextMenuBorder)
+        );
+    }
+
+    #[test]
+    fn context_menu_colors_stay_legible_at_zero_opacity() {
+        let mut cfg = ExplorerCfg::default();
+        cfg.opacity = 0;
+        let (dark_bg, dark_rim) = explorer_context_menu_colors(&cfg);
+        assert!((dark_bg >> 24) >= 158);
+        assert!((dark_rim >> 24) > 0);
+        cfg.wallpaper_is_light = true;
+        let (light_bg, light_rim) = explorer_context_menu_colors(&cfg);
+        assert!((light_bg >> 24) >= 150);
+        assert!((light_rim >> 24) > 0);
     }
 
     #[test]

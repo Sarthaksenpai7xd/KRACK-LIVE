@@ -57,7 +57,7 @@ pub struct WidgetCatalogEntry {
     pub interactive: bool,
 }
 
-/// Curated desktop widgets (`#1, #2, #3, #4, #5, #8, #10, #20, #24, #30, #32, #36, #40, #55, #64, #65, #66`).
+/// Curated desktop widgets (`#1`–`#17`).
 pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
     WidgetCatalogEntry {
         number: 1,
@@ -130,7 +130,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 8,
+        number: 6,
         slug: "word_clock",
         name: "Typographic Word Clock",
         category: "clocks",
@@ -144,7 +144,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 10,
+        number: 7,
         slug: "month_calendar",
         name: "Minimal Calendar",
         category: "clocks",
@@ -158,7 +158,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 20,
+        number: 8,
         slug: "now_playing",
         name: "Now Playing",
         category: "system",
@@ -172,7 +172,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 24,
+        number: 9,
         slug: "weather_card",
         name: "Weather & Wind",
         category: "github",
@@ -186,7 +186,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 30,
+        number: 10,
         slug: "sparkline_graph",
         name: "Minimal Sparkline History Graph",
         category: "system",
@@ -200,7 +200,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 32,
+        number: 11,
         slug: "net_speed_ping",
         name: "Network Speedometer & Ping",
         category: "system",
@@ -214,7 +214,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 36,
+        number: 12,
         slug: "stats_bars",
         name: "System Stats & Bar Graph",
         category: "system",
@@ -228,7 +228,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 40,
+        number: 13,
         slug: "storage_drives",
         name: "Drives & Storage",
         category: "system",
@@ -242,7 +242,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 55,
+        number: 14,
         slug: "year_countdown",
         name: "Year & Day Progress",
         category: "clocks",
@@ -256,7 +256,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: false,
     },
     WidgetCatalogEntry {
-        number: 64,
+        number: 15,
         slug: "process_monitor",
         name: "Top Processes",
         category: "system",
@@ -270,7 +270,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 65,
+        number: 16,
         slug: "github_heatmap",
         name: "GitHub Contributions",
         category: "github",
@@ -284,7 +284,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         interactive: true,
     },
     WidgetCatalogEntry {
-        number: 66,
+        number: 17,
         slug: "cpu_core_grid",
         name: "CPU Core Matrix",
         category: "system",
@@ -1572,7 +1572,7 @@ mod tests {
 
     #[test]
     fn catalog_contains_curated_widgets() {
-        let expected: [u8; 17] = [1, 2, 3, 4, 5, 8, 10, 20, 24, 30, 32, 36, 40, 55, 64, 65, 66];
+        let expected: [u8; 17] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
         let mut actual: Vec<u8> = WIDGET_CATALOG.iter().map(|e| e.number).collect();
         actual.sort_unstable();
         assert_eq!(actual.len(), 17);
