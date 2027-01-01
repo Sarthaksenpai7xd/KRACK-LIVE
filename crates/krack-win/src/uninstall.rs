@@ -330,7 +330,7 @@ fn close_other_studio_instances(exe_path: &Path) -> Result<()> {
     ))
 }
 
-fn runtime_process_running(runtime_names: &[&str]) -> bool {
+fn runtime_process_running(runtime_names: &[&str]) -> Result<bool> {
     let mut pids = vec![0u32; 1024];
     loop {
         let mut needed = 0u32;
@@ -343,7 +343,9 @@ fn runtime_process_running(runtime_names: &[&str]) -> bool {
         }
         .is_ok();
         if !ok {
-            return false;
+            return Err(Error::new(
+                "Could not inspect running processes; close KRACK and try again.",
+            ));
         }
         let count = needed as usize / std::mem::size_of::<u32>();
         if count < pids.len() {
@@ -354,15 +356,17 @@ fn runtime_process_running(runtime_names: &[&str]) -> bool {
                 if let Some(img) = process_image_path(pid) {
                     if let Some(name) = img.file_name().and_then(|n| n.to_str()) {
                         if runtime_names.iter().any(|r| name.eq_ignore_ascii_case(r)) {
-                            return true;
+                            return Ok(true);
                         }
                     }
                 }
             }
-            return false;
+            return Ok(false);
         }
         if pids.len() >= 16384 {
-            return false;
+            return Err(Error::new(
+                "Process list exceeded limit; close KRACK and try again.",
+            ));
         }
         pids.resize(pids.len() * 2, 0);
     }
@@ -370,7 +374,7 @@ fn runtime_process_running(runtime_names: &[&str]) -> bool {
 
 fn stop_running_runtime(install_dir: &Path) -> Result<()> {
     const NAMES: [&str; 2] = ["KRACK.Runtime.exe", "KRACKRuntime.exe"];
-    if !runtime_process_running(&NAMES) {
+    if !runtime_process_running(&NAMES)? {
         return Ok(());
     }
     let runtime_exe = install_dir.join("KRACK.Runtime.exe");
@@ -407,7 +411,7 @@ fn stop_running_runtime(install_dir: &Path) -> Result<()> {
     }
     let exit_deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < exit_deadline {
-        if !runtime_process_running(&NAMES) {
+        if !runtime_process_running(&NAMES)? {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(120));
@@ -420,9 +424,11 @@ fn check_restore_journal_empty(data_dir: &Path) -> Result<()> {
     if !journal.is_file() {
         return Ok(());
     }
-    let Ok(json) = read_json(&journal, crate::fileio::MESSAGE_LIMIT) else {
-        return Ok(());
-    };
+    let json = read_json(&journal, crate::fileio::MESSAGE_LIMIT).map_err(|_| {
+        Error::new(
+            "static-restore.json could not be read; restore displays and verify it before uninstalling.",
+        )
+    })?;
     let non_empty = match json {
         Json::Array(ref items) => !items.is_empty(),
         Json::Object(ref map) => !map.is_empty(),
@@ -609,17 +615,12 @@ fn perform_uninstall(quiet: bool, purge: bool) -> Result<i32> {
     let runtime_exe = install_dir.join("KRACK.Runtime.exe");
     let _ = startup_task::configure_startup_task(false, &runtime_exe);
 
-    let welcome_state = data_dir.join("welcome-state.json");
-    if welcome_state.is_file() {
-        let _ = fs::remove_file(&welcome_state);
-    }
-
     remove_owned_shortcuts(&exe_path);
     remove_owned_registry(&install_dir);
 
     for path in collect_safe_removal_paths(&install_dir, &manifest_files, &exe_path) {
-        if path.is_file() {
-            let _ = fs::remove_file(&path);
+        if path.is_file() && fs::remove_file(&path).is_err() {
+            schedule_delete_on_reboot(&path);
         }
     }
 
@@ -757,6 +758,11 @@ mod tests {
         fs::write(tmp.join("static-restore.json"), br#"[{"monitor":"1"}]"#).unwrap();
 
         // Must refuse purge when static-restore.json is non-empty!
+        assert!(purge_user_data_dir(&tmp).is_err());
+        assert!(tmp.join("selection.json").exists());
+
+        // Must refuse purge when static-restore.json is corrupt/unreadable!
+        fs::write(tmp.join("static-restore.json"), b"{not valid json").unwrap();
         assert!(purge_user_data_dir(&tmp).is_err());
         assert!(tmp.join("selection.json").exists());
 

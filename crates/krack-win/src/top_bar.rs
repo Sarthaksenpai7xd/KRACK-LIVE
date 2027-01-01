@@ -1137,17 +1137,21 @@ fn open_path_shell(path: &str) {
 }
 
 fn reveal_in_explorer(path: &str) {
-    let exe = to_wide("explorer.exe");
-    let args = to_wide(&format!("/select,\"{path}\""));
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '"') {
+        return;
+    }
+    let path_w = to_wide(trimmed);
     unsafe {
-        let _ = ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(exe.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            PCWSTR::null(),
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
+        let pidl = windows::Win32::UI::Shell::ILCreateFromPathW(PCWSTR(path_w.as_ptr()));
+        if !pidl.is_null() {
+            let _ = windows::Win32::UI::Shell::SHOpenFolderAndSelectItems(
+                pidl,
+                None,
+                0,
+            );
+            windows::Win32::UI::Shell::ILFree(Some(pidl));
+        }
     }
 }
 

@@ -1899,45 +1899,6 @@ pub fn normalize_github_username(raw: &str) -> String {
     clean.trim_matches('-').to_string()
 }
 
-pub fn parse_lrc_lines(text: &str) -> Vec<(f32, String)> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix('[') else {
-            continue;
-        };
-        let Some((ts, body)) = rest.split_once(']') else {
-            continue;
-        };
-        let Some((min_s, sec_s)) = ts.split_once(':') else {
-            continue;
-        };
-        let (Ok(m), Ok(s)) = (min_s.parse::<f32>(), sec_s.parse::<f32>()) else {
-            continue;
-        };
-        let lyric = body.trim();
-        if !lyric.is_empty() {
-            out.push((m * 60.0 + s, lyric.to_string()));
-        }
-    }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out
-}
-
-pub fn active_lrc_window(lines: &[(f32, String)], elapsed_s: f32) -> (&str, &str, &str) {
-    if lines.is_empty() {
-        return ("", "No synced lyrics", "");
-    }
-    let idx = lines
-        .iter()
-        .rposition(|(t, _)| *t <= elapsed_s)
-        .unwrap_or(0);
-    let prev = if idx > 0 { lines[idx - 1].1.as_str() } else { "" };
-    let cur = lines[idx].1.as_str();
-    let next = lines.get(idx + 1).map(|(_, s)| s.as_str()).unwrap_or("");
-    (prev, cur, next)
-}
-
 pub fn parse_github_contribution_levels(html: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let needle = "data-level=\"";
@@ -1950,31 +1911,6 @@ pub fn parse_github_contribution_levels(html: &str) -> Vec<u8> {
             }
         }
         rest = after;
-    }
-    out
-}
-
-pub fn parse_fx_rates(json_text: &str, pairs: &[&str]) -> Vec<(String, f64)> {
-    let Ok(val) = Json::parse(json_text) else {
-        return Vec::new();
-    };
-    let rates = val
-        .get("rates")
-        .or_else(|| val.get("data").and_then(|d| d.get("rates")));
-    let Some(obj) = rates else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &sym in pairs {
-        let key = sym.trim().to_ascii_uppercase();
-        if let Some(n) = obj.num_field(&key).or_else(|| {
-            obj.str_field(&key)
-                .and_then(|s| s.parse::<f64>().ok())
-        }) {
-            if n.is_finite() && n > 0.0 {
-                out.push((key, n));
-            }
-        }
     }
     out
 }
@@ -2039,15 +1975,8 @@ mod tests {
         assert!((0.0..=1.0).contains(&moon_i));
         assert!(!phase.is_empty());
 
-        let lrc = parse_lrc_lines("[00:10.00]Line A\n[00:25.50]Line B\n[00:40.00]Line C");
-        assert_eq!(active_lrc_window(&lrc, 26.0), ("Line A", "Line B", "Line C"));
-
         let gh = parse_github_contribution_levels(r#"<td data-level="0"></td><td data-level="4"></td>"#);
         assert_eq!(gh, vec![0, 4]);
-
-        let fx = parse_fx_rates(r#"{"rates":{"EUR":0.92,"GBP":"0.79"}}"#, &["EUR", "GBP"]);
-        assert_eq!(fx.len(), 2);
-        assert!((fx[0].1 - 0.92).abs() < 1e-6);
     }
 
     #[test]

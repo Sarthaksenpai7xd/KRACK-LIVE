@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0 — Security Hardening, Desktop Polish & Cleanup
+
+- **Updater & Uninstall Safety:**
+  - Consolidated WinHTTP GET handling into one shared helper in `krack-win/src/updates.rs` enforcing `WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP` across manifest, metadata, installer, and GitHub fetches.
+  - Downloaded installers now land in a unique per-run temp subfolder under `%TEMP%\KRACK-Update\` and re-verify SHA-256 immediately before `ShellExecuteW` launch.
+  - Restricted `KRACK_UPDATE_URL` local-HTTP overrides to debug builds only.
+  - Hardened uninstall (`krack-win/src/uninstall.rs`) to fail closed on corrupt/unreadable `static-restore.json` and `EnumProcesses` failures, schedule locked files/DLLs for delete-on-reboot instead of ignoring errors, and leave `%LOCALAPPDATA%\KRACK` untouched on keep-data uninstalls.
+  - Replaced command-line `/select,"..."` in Dynamic Island Shelf Reveal (`krack-win/src/top_bar.rs`) with `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` (rejecting quotes and control characters).
+- **Taskbar Tray Overflow & Context Menus:**
+  - Stripped Windows 11's grey `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_TRANSIENTWINDOW` → `DWMSBT_NONE`), enforced rounded corners (`DWMWCP_ROUND`), and applied mode-matched SWCA + direct translucent XAML fills across `TopLevelWindowForOverflowXamlIsland`, Explorer `MenuFlyout` popups, and `#32768` menus (`TAP_SHARED_VERSION = 51`), plus Windows 10 `NotifyIconOverflowWindow` SWCA sync and `RuntimeTray` owner-draw finishes.
+- **Dark-Only UI, Crisp Controls & Smooth Nav:**
+  - Removed the White/inverted theme switcher and locked monochrome Dark chrome across the app.
+  - Unified ON/OFF switches with bright `#EAEAEA` ON tracks and sunken bordered OFF tracks, gave unselected buttons/segmented pills visible borders, eliminated the nav rail hover/selected collision, and deferred heavy D2D previews until after the `10ms` slide transition settles.
+- **Widgets & Dead-Code Cleanup:**
+  - Removed the duplicate preview stage on the Widgets page, synchronized active vs catalog previews, and removed the hardcoded GitHub username default from `#65 GitHub Contributions` (`normalize_github_username` accepts handles, `@user`, or GitHub profile URLs).
+  - Removed ~1,200+ lines of dead v4 widget backends/parsers (`widget_providers_v4.rs`, `krack-core/src/widgets.rs`), duplicate WinHTTP loops, and the dead legacy `config.json` migration branch (`paths.rs`).
+
 ## 1.0.0 — Initial Release
 
 - **Live Wallpaper Studio (`1440p / 2K`):** Hardware-accelerated MP4, MKV, MOV, WebM, AVI, WMV, animated GIF, still image, and WebView2 URL playback on Windows 10/11 x64 with smooth GPU crossfade, automatic occlusion/fullscreen pause, Library Auto-Rotate, and non-destructive Offline GPU Optimizer.

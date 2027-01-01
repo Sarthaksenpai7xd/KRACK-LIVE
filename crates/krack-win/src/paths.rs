@@ -1,7 +1,7 @@
 use crate::error::{hr, require, win32_error};
 use crate::handles::OwnedHandle;
 use crate::strings::{eq_ignore_case, to_utf8_lossy, to_wide};
-use krack_core::{Config, Error, Json, Result};
+use krack_core::{Error, Json, Result};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HANDLE, MAX_PATH};
@@ -98,15 +98,6 @@ fn init_data_directory() -> Result<PathBuf> {
         return Err(Error::new(
             "Restore directory is redirected; launch KRACK from Windows File Explorer",
         ));
-    }
-    // Migrate a valid legacy selection once; leave all historical data intact.
-    let legacy = local.join("KRACK").join("config.json");
-    let config = result.join("config.json");
-    if !config.is_file() && legacy.is_file() {
-        let migrated = crate::fileio::read_json(&legacy, crate::fileio::MESSAGE_LIMIT)
-            .and_then(|value| Config::parse(&value))
-            .and_then(|value| crate::fileio::write_json(&config, &value.json()));
-        let _ = migrated;
     }
     let _ = run_startup_migrations(&result);
     Ok(result)

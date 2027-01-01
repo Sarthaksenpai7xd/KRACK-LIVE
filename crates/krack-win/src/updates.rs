@@ -124,7 +124,7 @@ pub fn resolve_endpoint() -> (String, bool) {
     if let Ok(overridden) = std::env::var("KRACK_UPDATE_URL") {
         let trimmed = overridden.trim();
         if !trimmed.is_empty() {
-            return (trimmed.to_string(), true);
+            return (trimmed.to_string(), cfg!(debug_assertions));
         }
     }
     (build::UPDATE_URL.to_string(), false)
@@ -137,13 +137,16 @@ pub fn current_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn fetch_manifest(url: &str, allow_local_http: bool, timeout_ms: u32) -> Result<String> {
-    let ep = parse_endpoint(url, allow_local_http)?;
+fn open_winhttp_get(
+    ep: &ParsedEndpoint,
+    accept_header: &str,
+    timeout_ms: u32,
+) -> Result<(WinHttpHandle, WinHttpHandle, WinHttpHandle)> {
     let agent = to_wide(&format!("KRACK/{}", build::VERSION));
     let host_w = to_wide(&ep.host);
     let verb_w = to_wide("GET");
     let path_w = to_wide(&ep.path);
-    let headers_w = to_wide("Accept: application/json\r\n");
+    let headers_w = to_wide(accept_header);
 
     let session = WinHttpHandle::wrap(
         unsafe {
@@ -157,17 +160,21 @@ pub fn fetch_manifest(url: &str, allow_local_http: bool, timeout_ms: u32) -> Res
         },
         "WinHttpOpen",
     )?;
-
     let to = i32::try_from(timeout_ms).unwrap_or(5_000);
     unsafe {
         let _ = WinHttpSetTimeouts(session.get(), to, to, to, to);
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        let _ = WinHttpSetOption(
+            Some(session.get()),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy.to_ne_bytes()),
+        );
     }
 
     let connect = WinHttpHandle::wrap(
         unsafe { WinHttpConnect(session.get(), PCWSTR(host_w.as_ptr()), ep.port, 0) },
         "WinHttpConnect",
     )?;
-
     let flags = if ep.secure {
         WINHTTP_FLAG_SECURE
     } else {
@@ -220,9 +227,16 @@ pub fn fetch_manifest(url: &str, allow_local_http: bool, timeout_ms: u32) -> Res
         return Err(Error::new(format!("HTTP {status_code}")));
     }
 
-    let mut body = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
+    Ok((session, connect, request))
+}
+
+fn read_winhttp_body(request: &WinHttpHandle, limit: usize, chunk_len: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::with_capacity(limit.min(64 * 1024));
+    let mut chunk = vec![0u8; chunk_len];
     loop {
+        if body.len() >= limit {
+            break;
+        }
         let mut read: u32 = 0;
         unsafe {
             WinHttpReadData(
@@ -236,13 +250,17 @@ pub fn fetch_manifest(url: &str, allow_local_http: bool, timeout_ms: u32) -> Res
         if read == 0 {
             break;
         }
-        let take = (read as usize).min(MAX_MANIFEST_BYTES.saturating_sub(body.len()));
+        let take = (read as usize).min(limit.saturating_sub(body.len()));
         body.extend_from_slice(&chunk[..take]);
-        if body.len() >= MAX_MANIFEST_BYTES {
-            break;
-        }
     }
+    Ok(body)
+}
 
+pub fn fetch_manifest(url: &str, allow_local_http: bool, timeout_ms: u32) -> Result<String> {
+    let ep = parse_endpoint(url, allow_local_http)?;
+    let (_session, _connect, request) =
+        open_winhttp_get(&ep, "Accept: application/json\r\n", timeout_ms)?;
+    let body = read_winhttp_body(&request, MAX_MANIFEST_BYTES, 4096)?;
     String::from_utf8(body).map_err(|_| Error::new("invalid UTF-8 update payload"))
 }
 
@@ -309,99 +327,9 @@ pub fn fetch_https_bytes(url: &str, max_bytes: usize, timeout_ms: u32) -> Result
     const HARD_CAP: usize = 4 * 1024 * 1024;
     let limit = max_bytes.clamp(1, HARD_CAP);
     let ep = parse_https_fetch_url(url)?;
-    let agent = to_wide(&format!("KRACK/{}", build::VERSION));
-    let host_w = to_wide(&ep.host);
-    let verb_w = to_wide("GET");
-    let path_w = to_wide(&ep.path);
-    let headers_w = to_wide("Accept: */*\r\n");
-
-    let session = WinHttpHandle::wrap(
-        unsafe {
-            WinHttpOpen(
-                PCWSTR(agent.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        },
-        "WinHttpOpen",
-    )?;
-    let to = i32::try_from(timeout_ms).unwrap_or(4_000);
-    unsafe {
-        let _ = WinHttpSetTimeouts(session.get(), to, to, to, to);
-    }
-    let connect = WinHttpHandle::wrap(
-        unsafe { WinHttpConnect(session.get(), PCWSTR(host_w.as_ptr()), ep.port, 0) },
-        "WinHttpConnect",
-    )?;
-    let request = WinHttpHandle::wrap(
-        unsafe {
-            WinHttpOpenRequest(
-                connect.get(),
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        },
-        "WinHttpOpenRequest",
-    )?;
-    unsafe {
-        WinHttpSendRequest(
-            request.get(),
-            Some(&headers_w[..headers_w.len() - 1]),
-            None,
-            0,
-            0,
-            0,
-        )
-        .map_err(|_| Error::new("WinHttpSendRequest"))?;
-        WinHttpReceiveResponse(request.get(), std::ptr::null_mut())
-            .map_err(|_| Error::new("WinHttpReceiveResponse"))?;
-    }
-    let mut status_code: u32 = 0;
-    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-    let mut header_index: u32 = 0;
-    unsafe {
-        WinHttpQueryHeaders(
-            request.get(),
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status_code as *mut u32).cast::<c_void>()),
-            &mut status_len,
-            &mut header_index,
-        )
-        .map_err(|_| Error::new("WinHttpQueryHeaders status"))?;
-    }
-    if status_code != 200 {
-        return Err(Error::new(format!("HTTP {status_code}")));
-    }
-    let mut body = Vec::with_capacity(limit.min(64 * 1024));
-    let mut chunk = [0u8; 8192];
-    loop {
-        if body.len() >= limit {
-            break;
-        }
-        let mut read: u32 = 0;
-        unsafe {
-            WinHttpReadData(
-                request.get(),
-                chunk.as_mut_ptr().cast::<c_void>(),
-                chunk.len() as u32,
-                &mut read,
-            )
-            .map_err(|_| Error::new("WinHttpReadData"))?;
-        }
-        if read == 0 {
-            break;
-        }
-        let take = (read as usize).min(limit.saturating_sub(body.len()));
-        body.extend_from_slice(&chunk[..take]);
-    }
-    Ok(body)
+    let (_session, _connect, request) =
+        open_winhttp_get(&ep, "Accept: */*\r\n", timeout_ms)?;
+    read_winhttp_body(&request, limit, 8192)
 }
 
 pub fn load_state() -> UpdateState {
@@ -466,13 +394,14 @@ pub fn open_https_url(hwnd: Option<HWND>, url: &str) -> bool {
     res.0 as isize > 32
 }
 
-/// Downloads the official Windows installer asset into `%TEMP%\KRACK-Update\`,
-/// streaming SHA-256 verification on the fly before atomically renaming `.part` -> `.exe`.
+/// Downloads the official Windows installer asset into a fresh unique folder under
+/// `%TEMP%\KRACK-Update\`, streaming SHA-256 verification before renaming `.part` -> `.exe`.
+/// Returns `(verified_path, actual_sha256_hex)`.
 pub fn download_verified_installer<F>(
     info: &UpdateInfo,
     allow_local_http: bool,
     mut on_progress: F,
-) -> Result<PathBuf>
+) -> Result<(PathBuf, String)>
 where
     F: FnMut(u64, u64),
 {
@@ -516,92 +445,9 @@ where
     };
 
     let ep = parse_endpoint(&url, allow_local_http)?;
-    let agent = to_wide(&format!("KRACK/{}", build::VERSION));
-    let host_w = to_wide(&ep.host);
-    let verb_w = to_wide("GET");
-    let path_w = to_wide(&ep.path);
-    let headers_w = to_wide("Accept: application/octet-stream\r\n");
-
-    let session = WinHttpHandle::wrap(
-        unsafe {
-            WinHttpOpen(
-                PCWSTR(agent.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        },
-        "WinHttpOpen",
-    )?;
-    let to = i32::try_from(DOWNLOAD_TIMEOUT_MS).unwrap_or(30_000);
-    unsafe {
-        let _ = WinHttpSetTimeouts(session.get(), to, to, to, to);
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        let _ = WinHttpSetOption(
-            Some(session.get()),
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            Some(&policy.to_ne_bytes()),
-        );
-    }
-
-    let connect = WinHttpHandle::wrap(
-        unsafe { WinHttpConnect(session.get(), PCWSTR(host_w.as_ptr()), ep.port, 0) },
-        "WinHttpConnect",
-    )?;
-    let flags = if ep.secure {
-        WINHTTP_FLAG_SECURE
-    } else {
-        Default::default()
-    };
-    let request = WinHttpHandle::wrap(
-        unsafe {
-            WinHttpOpenRequest(
-                connect.get(),
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                flags,
-            )
-        },
-        "WinHttpOpenRequest",
-    )?;
-
-    unsafe {
-        WinHttpSendRequest(
-            request.get(),
-            Some(&headers_w[..headers_w.len() - 1]),
-            None,
-            0,
-            0,
-            0,
-        )
-        .map_err(|_| Error::new("Download failed — check connection or use Go to Release."))?;
-        WinHttpReceiveResponse(request.get(), std::ptr::null_mut())
-            .map_err(|_| Error::new("Download failed — no response from GitHub."))?;
-    }
-
-    let mut status_code: u32 = 0;
-    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-    let mut header_index: u32 = 0;
-    unsafe {
-        WinHttpQueryHeaders(
-            request.get(),
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status_code as *mut u32).cast::<c_void>()),
-            &mut status_len,
-            &mut header_index,
-        )
-        .map_err(|_| Error::new("WinHttpQueryHeaders status"))?;
-    }
-    if status_code != 200 {
-        return Err(Error::new(format!(
-            "Download returned HTTP {status_code} — use Go to Release."
-        )));
-    }
+    let (_session, _connect, request) =
+        open_winhttp_get(&ep, "Accept: application/octet-stream\r\n", DOWNLOAD_TIMEOUT_MS)
+            .map_err(|e| Error::new(format!("Download failed ({e}) — use Go to Release.")))?;
 
     let mut content_len_str = [0u16; 32];
     let mut cl_bytes = (content_len_str.len() * 2) as u32;
@@ -631,7 +477,13 @@ where
         return Err(Error::new("Installer exceeds maximum allowed size."));
     }
 
-    let temp_dir = std::env::temp_dir().join("KRACK-Update");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir()
+        .join("KRACK-Update")
+        .join(format!("{}-{nonce}", std::process::id()));
     std::fs::create_dir_all(&temp_dir)
         .map_err(|_| Error::new("Could not create temporary update folder."))?;
     let part_path = temp_dir.join(format!("{name}.part"));
@@ -675,13 +527,13 @@ where
 
     drop(file);
     if let Err(err) = read_result {
-        let _ = std::fs::remove_file(&part_path);
+        let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(err);
     }
 
     let actual_sha = hasher.finish_hex();
     if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-        let _ = std::fs::remove_file(&part_path);
+        let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(Error::new(
             "Checksum verification failed — use Go to Release.",
         ));
@@ -690,13 +542,47 @@ where
     if final_path.exists() {
         let _ = std::fs::remove_file(&final_path);
     }
-    std::fs::rename(&part_path, &final_path)
-        .map_err(|_| Error::new("Could not finalize verified installer file."))?;
-    Ok(final_path)
+    if std::fs::rename(&part_path, &final_path).is_err() {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(Error::new("Could not finalize verified installer file."));
+    }
+    Ok((final_path, actual_sha))
 }
 
-/// Launches a downloaded verified installer, optionally requesting `--auto-update`.
-pub fn launch_downloaded_installer(hwnd: Option<HWND>, path: &Path, auto_update: bool) -> bool {
+fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
+    use std::io::Read;
+    if !is_valid_sha256_hex(expected_sha256) {
+        return Err(Error::new("Invalid installer checksum."));
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|_| Error::new("Installer missing before launch."))?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| Error::new("Could not verify installer before launch."))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    if !hasher.finish_hex().eq_ignore_ascii_case(expected_sha256.trim()) {
+        return Err(Error::new("Installer checksum mismatch before launch."));
+    }
+    Ok(())
+}
+
+/// Re-verifies the downloaded installer's SHA-256 right before launching, optionally requesting `--auto-update`.
+pub fn launch_downloaded_installer(
+    hwnd: Option<HWND>,
+    path: &Path,
+    expected_sha256: &str,
+    auto_update: bool,
+) -> bool {
+    if verify_file_sha256(path, expected_sha256).is_err() {
+        return false;
+    }
     let op = to_wide("open");
     let target = to_wide(&path.to_string_lossy());
     let params_w = if auto_update {
@@ -814,14 +700,18 @@ mod tests {
             installer_sha256: String::new(),
             checksums_url: format!("http://127.0.0.1:{port}/SHA256SUMS.txt"),
         };
-        let path = download_verified_installer(&info_ok, true, |dl, tot| {
+        let (path, actual_sha) = download_verified_installer(&info_ok, true, |dl, tot| {
             assert!(dl <= tot);
             progress_calls += 1;
         })
         .expect("verified download");
         assert!(progress_calls >= 1);
         assert_eq!(std::fs::read(&path).unwrap(), payload);
-        let _ = std::fs::remove_file(&path);
+        assert!(verify_file_sha256(&path, &actual_sha).is_ok());
+        assert!(verify_file_sha256(&path, &"f".repeat(64)).is_err());
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
 
         // 2. Bad checksum fails and deletes .part file cleanly.
         let info_bad = UpdateInfo {
@@ -830,10 +720,6 @@ mod tests {
         };
         let err = download_verified_installer(&info_bad, true, |_, _| {}).unwrap_err();
         assert!(err.to_string().contains("Checksum verification failed"));
-        let part = std::env::temp_dir()
-            .join("KRACK-Update")
-            .join("Test-Setup.exe.part");
-        assert!(!part.exists());
 
         let _ = server.join();
     }

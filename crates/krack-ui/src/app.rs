@@ -591,6 +591,8 @@ fn default_start_menu_status() -> String {
     }
 }
 
+type UpdateDownloadResult = std::result::Result<(PathBuf, String), String>;
+
 struct App {
     window: HWND,
     dpi: u32,
@@ -724,7 +726,7 @@ struct App {
     update_modal_pressed: i32,
     update_install_state: render::UpdateInstallState,
     update_dl_progress: Arc<Mutex<(u64, u64)>>,
-    update_dl_result: Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>,
+    update_dl_result: Arc<Mutex<Option<UpdateDownloadResult>>>,
     auto_optimize_wallpapers: bool,
     replace_uncompressed_on_optimize: bool,
     setup_modal_open: bool,
@@ -6395,12 +6397,13 @@ impl App {
                     .and_then(|mut g| g.take());
                 if let Some(res) = result {
                     match res {
-                        Ok(path) => {
+                        Ok((path, sha256)) => {
                             self.update_install_state = render::UpdateInstallState::Launching;
                             self.repaint();
                             if krack_win::updates::launch_downloaded_installer(
                                 Some(self.window),
                                 &path,
+                                &sha256,
                                 true,
                             ) {
                                 unsafe {

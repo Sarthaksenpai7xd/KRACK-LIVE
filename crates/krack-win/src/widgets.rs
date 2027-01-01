@@ -533,7 +533,7 @@ impl DesktopWidgetsController {
         self.ping_worker.configure(false, "1.1.1.1");
         self.net_feed
             .configure_for(WorkerConsumer::Widgets, false, "auto", false, "BTC,NVDA");
-        self.v4_ext_net.configure(None, None, None);
+        self.v4_ext_net.configure(None);
         self.visible_count = 0;
         self.last_enabled = false;
         self.last_sync_at = None;
@@ -668,7 +668,7 @@ impl DesktopWidgetsController {
             .iter()
             .find(|w| w.enabled && w.kind == "github_heatmap")
             .map(|w| w.param.as_str());
-        self.v4_ext_net.configure(None, gh_user, None);
+        self.v4_ext_net.configure(gh_user);
 
         // Poll only the hardware sensors needed by active widgets (shared SystemTelemetry)
         let need_cpu = active_kinds
