@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 52;
+pub const TAP_SHARED_VERSION: u32 = 53;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -10573,14 +10573,23 @@ unsafe extern "system" fn cb_on_visual_tree_change(
             || is_task_button_owner(&elem_type, &elem_name)
             || elem_type.eq_ignore_ascii_case("SystemTray.NotificationAreaOverflow")
             || elem_name.eq_ignore_ascii_case("OverflowRootGrid")
+            || elem_type.ends_with("MenuFlyoutPresenter")
         {
             let mut sub_insp = std::ptr::null_mut();
             let hr = (diag_vtbl.get_iinspectable_from_handle)(diag, elem.handle, &mut sub_insp);
             if hr.is_ok() && !sub_insp.is_null() {
+                let is_menu_presenter = elem_type.ends_with("MenuFlyoutPresenter");
                 let inc_tray = is_system_tray_frame_node(&elem_type, &elem_name)
                     || elem_type.eq_ignore_ascii_case("SystemTray.NotificationAreaOverflow")
-                    || elem_name.eq_ignore_ascii_case("OverflowRootGrid");
-                let (max_n, max_d) = if inc_tray { (256, 10) } else { (48, 6) };
+                    || elem_name.eq_ignore_ascii_case("OverflowRootGrid")
+                    || is_menu_presenter;
+                let (max_n, max_d) = if is_menu_presenter {
+                    (48, 4)
+                } else if inc_tray {
+                    (256, 10)
+                } else {
+                    (48, 6)
+                };
                 let sub_addr = sub_insp as usize;
                 let ctx = Arc::clone(&cb.ctx);
                 let tid = GetCurrentThreadId();
@@ -11384,7 +11393,10 @@ unsafe fn sync_flyout_hwnds_on_ui_thread(
             if GetWindowThreadProcessId(hwnd, None) == cur_tid
                 && (!enable || IsWindowVisible(hwnd).as_bool())
             {
-                apply_hwnd_flyout_backdrop(hwnd, cfg, enable, false);
+                // XAML MenuFlyout renders its own rounded create_fill_brush glass card, so keep
+                // Xaml_WindowedPopupClass clear (zero double-backdrop slab); only Win32 #32768 uses SWCA fill.
+                let is_xaml_popup = cls == "Xaml_WindowedPopupClass";
+                apply_hwnd_flyout_backdrop(hwnd, cfg, enable, is_xaml_popup);
             }
             after_p = hwnd;
         }
@@ -12403,7 +12415,7 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 52);
+        assert_eq!(TAP_SHARED_VERSION, 53);
         let mut fly_cfg = TapConfigSnapshot {
             enabled: true,
             mode: TAP_MODE_CLEAR,
