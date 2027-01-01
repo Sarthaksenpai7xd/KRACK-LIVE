@@ -47,6 +47,7 @@ pub struct TrayMenuAppearance {
     pub styled: bool,
     pub dark: bool,
     pub obsidian: bool,
+    pub clear: bool,
 }
 
 impl Default for TrayMenuAppearance {
@@ -55,6 +56,7 @@ impl Default for TrayMenuAppearance {
             styled: true,
             dark: true,
             obsidian: false,
+            clear: false,
         }
     }
 }
@@ -80,7 +82,13 @@ const fn rgb_to_colorref(rgb: u32) -> u32 {
 pub(crate) const fn tray_menu_palette(appearance: TrayMenuAppearance) -> TrayMenuPalette {
     if appearance.dark {
         TrayMenuPalette {
-            bg: rgb_to_colorref(if appearance.obsidian { 0x101112 } else { 0x161719 }),
+            bg: rgb_to_colorref(if appearance.obsidian {
+                0x0D0E10
+            } else if appearance.clear {
+                0x191A1D
+            } else {
+                0x161719
+            }),
             hover_bg: rgb_to_colorref(0x26282B),
             hover_border: rgb_to_colorref(0x3F4146),
             separator: rgb_to_colorref(0x2A2C2E),
@@ -1056,18 +1064,28 @@ mod tests {
             styled: true,
             dark: true,
             obsidian: false,
+            clear: false,
         });
         let dark_obs = tray_menu_palette(TrayMenuAppearance {
             styled: true,
             dark: true,
             obsidian: true,
+            clear: false,
+        });
+        let dark_clear = tray_menu_palette(TrayMenuAppearance {
+            styled: true,
+            dark: true,
+            obsidian: false,
+            clear: true,
         });
         let light = tray_menu_palette(TrayMenuAppearance {
             styled: true,
             dark: false,
             obsidian: false,
+            clear: false,
         });
         assert_ne!(dark_glass.bg, dark_obs.bg);
+        assert_ne!(dark_glass.bg, dark_clear.bg);
         assert_ne!(dark_glass.bg, light.bg);
         assert_ne!(dark_glass.text, light.text);
         assert_ne!(dark_glass.hover_bg, dark_glass.bg);

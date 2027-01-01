@@ -57,7 +57,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes,
+    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes,
     GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT,
     GW_HWNDPREV, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
@@ -67,7 +67,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-const TAP_SHARED_VERSION: u32 = 50;
+const TAP_SHARED_VERSION: u32 = 51;
 const TAP_SHARED_SIZE: usize = 528;
 const TAP_BAR_SLOTS: usize = 8;
 pub(crate) const MAX_TAP_RETRIES: u32 = 6;
@@ -2974,9 +2974,39 @@ impl TaskbarController {
             self.last_swca_err = swca_err;
             self.swca_missing = swca_missing;
         }
+        if build < 22000 {
+            let (ovf_s, ovf_f, ovf_abgr) = if settings.style_tray_menus && primary_style != "normal" {
+                win32_accent_policy_with_options(
+                    &primary_style,
+                    settings.opacity,
+                    false,
+                    build,
+                    true,
+                    false,
+                )
+            } else {
+                (ACCENT_DISABLED, 0, 0)
+            };
+            Self::apply_win10_overflow_swca(ovf_s, ovf_f, ovf_abgr);
+        }
 
         self.last_effective = primary_style;
         self.tap_wanted = false;
+    }
+
+    fn apply_win10_overflow_swca(accent_state: u32, accent_flags: u32, abgr: u32) {
+        let cls = to_wide("NotifyIconOverflowWindow");
+        let mut after = HWND::default();
+        for _ in 0..8 {
+            let Ok(hwnd) = (unsafe { FindWindowExW(None, Some(after), PCWSTR(cls.as_ptr()), None) }) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            let _ = Self::apply_policy(hwnd, accent_state, accent_flags, abgr);
+            after = hwnd;
+        }
     }
 
     pub fn restore_live(&mut self) {
@@ -2999,6 +3029,9 @@ impl TaskbarController {
             if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
                 Self::reset_window(hwnd, build);
             }
+        }
+        if build < 22000 {
+            Self::apply_win10_overflow_swca(ACCENT_DISABLED, 0, 0);
         }
         self.applied.clear();
         self.active = false;
@@ -3337,7 +3370,7 @@ mod tests {
 
     #[test]
     fn shared_state_matches_tap_dll_contract() {
-        assert_eq!(TAP_SHARED_VERSION, 50);
+        assert_eq!(TAP_SHARED_VERSION, 51);
         assert_eq!(std::mem::size_of::<LegacyTapSharedState>(), 128);
         assert_eq!(std::mem::size_of::<TapBarMetricsSlot>(), 48);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);

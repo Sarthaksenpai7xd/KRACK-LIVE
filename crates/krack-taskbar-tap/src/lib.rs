@@ -88,7 +88,7 @@ extern "system" {
 }
 
 pub const TAP_SHARED_MAGIC: u32 = 0x4C57_5450;
-pub const TAP_SHARED_VERSION: u32 = 50;
+pub const TAP_SHARED_VERSION: u32 = 51;
 pub const TAP_SHARED_SIZE: usize = 528;
 pub const TAP_BAR_SLOTS: usize = 8;
 pub const CLSID_KRACK_TASKBAR_TAP: GUID =
@@ -4121,6 +4121,7 @@ struct ThreadUiState {
     root_nodes: Vec<*mut c_void>,
     subclassed_hwnds: HashSet<isize>,
     subclassed_legacy_hwnds: HashSet<isize>,
+    subclassed_flyout_hwnds: HashSet<isize>,
     effect_factories: HashMap<EffectFactoryKey, CompositionEffectFactory>,
 }
 
@@ -5579,79 +5580,89 @@ unsafe fn create_fill_brush(
     }
 }
 
-unsafe fn flyout_glass_brush(elem_insp: *mut c_void, cfg: &TapConfigSnapshot) -> Option<*mut c_void> {
+#[inline]
+const fn tap_argb_to_abgr(argb: u32) -> u32 {
+    let a = (argb >> 24) & 0xFF;
+    let r = (argb >> 16) & 0xFF;
+    let g = (argb >> 8) & 0xFF;
+    let b = argb & 0xFF;
+    (a << 24) | (b << 16) | (g << 8) | r
+}
+
+/// Computes the HWND composition policy `(accent_state, accent_flags, abgr_gradient)`
+/// so tray overflow and taskbar context menus match Clear / Blur / Acrylic / Obsidian styles.
+pub(crate) fn flyout_swca_policy(cfg: &TapConfigSnapshot, style_enabled: bool) -> (u32, u32, u32) {
+    if !style_enabled {
+        return (0, 0, 0);
+    }
     let t = tint_strength_t(cfg.tint_argb);
-    let t_f32 = t as f32;
     let tint_rgb = if cfg.adaptive_frost { cfg.adaptive_tint_rgb } else { 0 };
     let light_shift = cfg.adaptive_frost && cfg.wallpaper_is_light;
     let mode = resolve_effective_mode(cfg.mode);
+    let base_rgb = if cfg.tint_argb != 0 && mode == TAP_MODE_SOLID {
+        cfg.tint_argb & 0x00FF_FFFF
+    } else if light_shift {
+        0xECEEF2
+    } else {
+        smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost)
+    };
     match mode {
-        TAP_MODE_SOLID => {
-            let rgb = if cfg.tint_argb != 0 {
-                cfg.tint_argb & 0x00FF_FFFF
-            } else if light_shift {
-                0xECEEF2
+        TAP_MODE_CLEAR => {
+            let argb = if t <= 0.004 {
+                0
             } else {
-                0x121318
+                let a = ((t * 0.30).clamp(0.0, 0.42) * 255.0).round() as u32;
+                (a << 24) | base_rgb
             };
-            solid_brush(0xF400_0000 | rgb)
+            (2, 2, tap_argb_to_abgr(argb))
         }
         TAP_MODE_BLUR => {
-            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
-            liquid_glass_brush(
-                elem_insp,
-                18.0,
-                1.18,
-                col,
-                (0.22 + 0.44 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.22, 0.78),
-                glass_fallback_argb(col, t * 0.65, 0x62),
-            )
-            .0
+            let a = ((0.14 + t * 0.36).clamp(0.14, 0.56) * 255.0).round() as u32;
+            (3, 2, tap_argb_to_abgr((a << 24) | base_rgb))
         }
-        TAP_MODE_ACRYLIC => {
-            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
-            liquid_glass_brush(
-                elem_insp,
-                28.0,
-                1.44,
-                col,
-                (0.36 + 0.48 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.36, 0.88),
-                glass_fallback_argb(col, t * 0.80, 0x8C),
-            )
-            .0
-        }
-        TAP_MODE_NOTCH => liquid_glass_brush(
-            elem_insp,
-            14.0,
-            1.15,
-            0x07070A,
-            (0.76 + 0.16 * t_f32).clamp(0.76, 0.94),
-            glass_fallback_argb(0x07070A, t, 0xEC),
-        )
-        .0,
-        TAP_MODE_CLEAR => {
-            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
-            liquid_glass_brush(
-                elem_insp,
-                18.0,
-                1.25,
-                col,
-                (0.24 + 0.46 * t_f32 + if light_shift { 0.08 } else { 0.0 }).clamp(0.24, 0.80),
-                glass_fallback_argb(col, t, 0x6C),
-            )
-            .0
-        }
+        TAP_MODE_SOLID => (1, 2, tap_argb_to_abgr(0xF200_0000 | (if cfg.tint_argb != 0 { cfg.tint_argb & 0x00FF_FFFF } else { 0x101115 }))),
+        TAP_MODE_NOTCH => (1, 2, tap_argb_to_abgr(0xF507_070A)),
         _ => {
-            let col = smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost);
-            liquid_glass_brush(
-                elem_insp,
-                22.0,
-                1.55,
-                col,
-                smooth_glass_alpha(0.46, t_f32, light_shift).clamp(0.42, 0.84),
-                glass_fallback_argb(col, t, 0x86),
-            )
-            .0
+            // Acrylic, Islands, Shelf, Dock, Tiles: genuine SWCA acrylic frost.
+            let a = ((0.28 + t * 0.42).clamp(0.28, 0.78) * 255.0).round() as u32;
+            (4, 2, tap_argb_to_abgr((a << 24) | base_rgb))
+        }
+    }
+}
+
+/// Computes the XAML `SolidColorBrush` ARGB fill placed inside `OverflowRootGrid` and
+/// `MenuFlyoutPresenterBorder` over the SWCA-styled popup HWND.
+pub(crate) fn flyout_xaml_fill_argb(cfg: &TapConfigSnapshot) -> u32 {
+    let t = tint_strength_t(cfg.tint_argb);
+    let tint_rgb = if cfg.adaptive_frost { cfg.adaptive_tint_rgb } else { 0 };
+    let light_shift = cfg.adaptive_frost && cfg.wallpaper_is_light;
+    let mode = resolve_effective_mode(cfg.mode);
+    let base_rgb = if cfg.tint_argb != 0 && mode == TAP_MODE_SOLID {
+        cfg.tint_argb & 0x00FF_FFFF
+    } else if light_shift {
+        0xECEEF2
+    } else {
+        smooth_obsidian_tint(tint_rgb, cfg.adaptive_frost)
+    };
+    match mode {
+        TAP_MODE_CLEAR => {
+            // Keep a minimal 2% hit-testable tint at 0% opacity so Clear stays crystal see-through.
+            let a = if t <= 0.004 {
+                0x05
+            } else {
+                ((0.04 + t * 0.34).clamp(0.04, 0.44) * 255.0).round() as u32
+            };
+            (a << 24) | base_rgb
+        }
+        TAP_MODE_BLUR => {
+            let a = ((0.10 + t * 0.32).clamp(0.10, 0.48) * 255.0).round() as u32;
+            (a << 24) | base_rgb
+        }
+        TAP_MODE_SOLID => 0xF200_0000 | (if cfg.tint_argb != 0 { cfg.tint_argb & 0x00FF_FFFF } else { 0x101115 }),
+        TAP_MODE_NOTCH => 0xF407_070A,
+        _ => {
+            let a = ((0.16 + t * 0.36).clamp(0.16, 0.56) * 255.0).round() as u32;
+            (a << 24) | base_rgb
         }
     }
 }
@@ -8015,7 +8026,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
     };
     let target = &mut target_owned;
     let mut need_transparent_swca = false;
-    let mut need_overflow_swca: Option<bool> = None;
+    let mut need_flyout_swca: Option<(bool, bool)> = None;
     let shape_fill = props.shape_fill;
     let shape_stroke = props.shape_stroke;
     let shape_stroke_thickness = props.shape_stroke_thickness;
@@ -9262,7 +9273,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     (panel_bg, grid_border_brush, grid_border_thickness, grid_corner_radius)
                 };
                 if active && cfg.style_tray_menus {
-                    let fill_brush = flyout_glass_brush(target.insp, cfg);
+                    let fill_argb = flyout_xaml_fill_argb(cfg);
                     let rim_brush = liquid_rim_brush(
                         scale_rim_alpha(0x68FF_FFFF, cfg.rim_intensity),
                         scale_rim_alpha(0x20FF_FFFF, cfg.rim_intensity),
@@ -9274,25 +9285,11 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     } else {
                         10
                     };
-                    let ok_bg = if is_menu {
-                        set_type_matched_brush_dp(
-                            target.do_iface,
-                            bg_dp,
-                            &target.orig_bg,
-                            if resolve_effective_mode(cfg.mode) == TAP_MODE_SOLID {
-                                0xF212_1318
-                            } else {
-                                0xD814_151A
-                            },
-                            true,
-                        )
-                        .is_ok()
-                            || set_brush_dp(target.do_iface, bg_dp, fill_brush).is_ok()
-                    } else {
-                        set_brush_dp(target.do_iface, bg_dp, fill_brush).is_ok()
-                    };
-                    if !is_menu && ok_bg {
-                        need_overflow_swca = Some(true);
+                    // Direct SolidColorBrush replacement clears stock WinUI AcrylicBrush unconditionally;
+                    // SWCA + DWMWA_SYSTEMBACKDROP_TYPE=NONE on the popup HWND supplies live backdrop glass.
+                    let ok_bg = set_solid_brush_dp(target.do_iface, bg_dp, fill_argb).is_ok();
+                    if ok_bg {
+                        need_flyout_swca = Some((true, is_menu));
                     }
                     let _ = set_brush_dp(target.do_iface, br_dp, rim_brush);
                     set_boxed_thickness_dp(target.do_iface, bt_dp, border_thickness, 1, 1, 1, 1);
@@ -9303,9 +9300,7 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
                     target.orig_border_brush.restore(target.do_iface, br_dp, false);
                     target.orig_border_thickness.restore(target.do_iface, bt_dp, false);
                     target.orig_corner_radius.restore(target.do_iface, cr_dp, false);
-                    if !is_menu {
-                        need_overflow_swca = Some(false);
-                    }
+                    need_flyout_swca = Some((false, is_menu));
                     target.panel_modified = false;
                 }
             }
@@ -9333,13 +9328,14 @@ unsafe fn apply_target_on_ui_thread(ctx: &TapContext, key: usize, cfg: &TapConfi
         set_all_taskbars_swca(true);
         invalidate_legacy_taskbar_children_on_ui_thread();
     }
-    if let Some(enable_ovf) = need_overflow_swca {
-        set_overflow_hwnds_swca(enable_ovf);
+    if let Some((enable_flyout, include_menu_popups)) = need_flyout_swca {
+        sync_flyout_hwnds_on_ui_thread(cfg, enable_flyout, include_menu_popups);
     }
 }
 
 unsafe fn apply_all_on_ui_thread(ctx: &TapContext, cfg: &TapConfigSnapshot) {
-    if cfg.enabled && !cfg.shutdown && !cfg.paused_for_fullscreen {
+    let want_active = cfg.enabled && !cfg.shutdown && !cfg.paused_for_fullscreen;
+    if want_active {
         ensure_tray_subclasses_on_ui_thread();
     }
     let keys: Vec<usize> = UI_STATE.with(|cell| {
@@ -9350,7 +9346,8 @@ unsafe fn apply_all_on_ui_thread(ctx: &TapContext, cfg: &TapConfigSnapshot) {
     for key in keys {
         apply_target_on_ui_thread(ctx, key, cfg);
     }
-    if !cfg.enabled || cfg.shutdown || cfg.paused_for_fullscreen {
+    sync_flyout_hwnds_on_ui_thread(cfg, want_active && cfg.style_tray_menus, false);
+    if !want_active {
         remove_tray_subclasses_on_ui_thread();
     }
 }
@@ -10657,6 +10654,7 @@ unsafe fn set_taskbar_hwnd_swca(
 
 const SUBCLASS_ID: usize = 0x4C57_5442;
 const LEGACY_CHILD_SUBCLASS_ID: usize = 0x4C57_5443;
+const FLYOUT_SUBCLASS_ID: usize = 0x4C57_5444;
 const WM_SIZE: u32 = 0x0005;
 const WM_ACTIVATE: u32 = 0x0006;
 const WM_PAINT: u32 = 0x000F;
@@ -10668,6 +10666,8 @@ const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_NCACTIVATE: u32 = 0x0086;
+const WM_INITMENUPOPUP: u32 = 0x0117;
+const WM_ENTERMENULOOP: u32 = 0x0211;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WM_DPICHANGED: u32 = 0x02E0;
@@ -10773,6 +10773,12 @@ unsafe extern "system" fn tray_subclass_proc(
             let cfg = c.snapshot();
             !sd && cfg.enabled && !cfg.shutdown && !cfg.paused_for_fullscreen
         });
+        if should_enforce && msg == WM_INITMENUPOPUP || should_enforce && msg == WM_ENTERMENULOOP {
+            if let Some(ref ctx) = ctx_snap {
+                let cfg = ctx.snapshot();
+                sync_flyout_hwnds_on_ui_thread(&cfg, cfg.style_tray_menus, true);
+            }
+        }
         if should_enforce && IsWindowVisible(hwnd).as_bool() {
             if matches!(msg, WM_SIZE | WM_DISPLAYCHANGE | WM_THEMECHANGED) {
                 ensure_tray_subclasses_on_ui_thread();
@@ -11096,16 +11102,25 @@ unsafe fn remove_tray_subclasses_on_ui_thread() {
     let Some(fns) = comctl_subclass_fns() else {
         return;
     };
-    let (hwnds, legacy_hwnds): (Vec<isize>, Vec<isize>) = UI_STATE.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut s| {
-                (
-                    s.subclassed_hwnds.drain().collect(),
-                    s.subclassed_legacy_hwnds.drain().collect(),
-                )
-            })
-            .unwrap_or_default()
-    });
+    let (hwnds, legacy_hwnds, flyout_hwnds): (Vec<isize>, Vec<isize>, Vec<isize>) =
+        UI_STATE.with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut s| {
+                    (
+                        s.subclassed_hwnds.drain().collect(),
+                        s.subclassed_legacy_hwnds.drain().collect(),
+                        s.subclassed_flyout_hwnds.drain().collect(),
+                    )
+                })
+                .unwrap_or_default()
+        });
+    for raw in flyout_hwnds {
+        let hwnd = HWND(raw as *mut c_void);
+        if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool() {
+            let _ = (fns.remove_subclass)(hwnd, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID);
+            apply_hwnd_flyout_backdrop(hwnd, &TapConfigSnapshot::default(), false);
+        }
+    }
     for raw in legacy_hwnds {
         let hwnd = HWND(raw as *mut c_void);
         if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool() {
@@ -11141,14 +11156,85 @@ unsafe fn set_all_taskbars_swca(transparent: bool) {
         set_taskbar_hwnd_swca(hwnd, swca, transparent);
     }
     if !transparent {
-        set_overflow_hwnds_swca(false);
+        sync_flyout_hwnds_on_ui_thread(&TapConfigSnapshot::default(), false, true);
     }
 }
 
-unsafe fn set_overflow_hwnds_swca(transparent: bool) {
-    let Some(swca) = swca_fn() else {
-        return;
+unsafe extern "system" fn flyout_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    let res = if let Some(fns) = comctl_subclass_fns() {
+        (fns.def_subclass)(hwnd, msg, wparam, lparam)
+    } else {
+        LRESULT(0)
     };
+    if msg == WM_NCDESTROY {
+        if let Some(fns) = comctl_subclass_fns() {
+            let _ = (fns.remove_subclass)(hwnd, Some(flyout_subclass_proc), uid_subclass);
+        }
+        UI_STATE.with(|cell| {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                state.subclassed_flyout_hwnds.remove(&(hwnd.0 as isize));
+            }
+        });
+        return res;
+    }
+    if matches!(
+        msg,
+        WM_SHOWWINDOW | WM_WINDOWPOSCHANGED | WM_SIZE | WM_THEMECHANGED | WM_DPICHANGED
+    ) && !GLOBAL_SHUTDOWN.load(Ordering::Acquire)
+    {
+        if let Some(ctx) = active_context()
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().cloned())
+        {
+            let cfg = ctx.snapshot();
+            let enable =
+                !ctx.shutdown.load(Ordering::Acquire) && cfg.enabled && !cfg.shutdown && cfg.style_tray_menus;
+            apply_hwnd_flyout_backdrop(hwnd, &cfg, enable);
+        }
+    }
+    res
+}
+
+unsafe fn apply_hwnd_flyout_backdrop(hwnd: HWND, cfg: &TapConfigSnapshot, enable: bool) {
+    if let Some(dwm_set) = dwm_set_window_attr_fn() {
+        // Strip Win11 DWMSBT_TRANSIENTWINDOW grey backdrop (#2C2C2C) so SWCA + XAML translucency take effect.
+        let backdrop: i32 = if enable { 1 } else { 0 }; // DWMSBT_NONE : DWMSBT_AUTO
+        let _ = dwm_set(hwnd, 38, (&backdrop as *const i32).cast(), 4);
+        let corner: u32 = if enable { 2 } else { 0 }; // DWMWCP_ROUND : DWMWCP_DEFAULT
+        let _ = dwm_set(hwnd, 33, (&corner as *const u32).cast(), 4);
+    }
+    if let Some(swca) = swca_fn() {
+        let (accent_state, accent_flags, gradient_color) = flyout_swca_policy(cfg, enable);
+        let mut policy = TapAccentPolicy {
+            accent_state,
+            accent_flags,
+            gradient_color,
+            animation_id: 0,
+        };
+        let mut data = TapWindowCompositionAttribData {
+            attrib: 19,
+            pv_data: (&mut policy as *mut TapAccentPolicy).cast(),
+            cb_data: std::mem::size_of::<TapAccentPolicy>(),
+        };
+        let _ = swca(hwnd, &mut data);
+    }
+}
+
+unsafe fn sync_flyout_hwnds_on_ui_thread(
+    cfg: &TapConfigSnapshot,
+    enable: bool,
+    include_menu_popups: bool,
+) {
+    let cur_tid = GetCurrentThreadId();
+    let fns = comctl_subclass_fns();
     let ovf_cls = wide_z("TopLevelWindowForOverflowXamlIsland");
     let mut after = HWND::default();
     for _ in 0..16 {
@@ -11158,23 +11244,57 @@ unsafe fn set_overflow_hwnds_swca(transparent: bool) {
         if hwnd.0.is_null() {
             break;
         }
-        let mut policy = TapAccentPolicy {
-            accent_state: if transparent { 2 } else { 0 },
-            accent_flags: if transparent { 2 } else { 0 },
-            gradient_color: 0,
-            animation_id: 0,
-        };
-        let mut data = TapWindowCompositionAttribData {
-            attrib: 19,
-            pv_data: (&mut policy as *mut TapAccentPolicy).cast(),
-            cb_data: std::mem::size_of::<TapAccentPolicy>(),
-        };
-        let _ = swca(hwnd, &mut data);
-        if let Some(dwm_set) = dwm_set_window_attr_fn() {
-            let corner: u32 = if transparent { 2 } else { 0 }; // DWMWCP_ROUND : DWMWCP_DEFAULT
-            let _ = dwm_set(hwnd, 33, (&corner as *const u32).cast(), 4);
+        if GetWindowThreadProcessId(hwnd, None) == cur_tid {
+            apply_hwnd_flyout_backdrop(hwnd, cfg, enable);
+            if enable {
+                if let Some(fns) = fns {
+                    let key = hwnd.0 as isize;
+                    let already = UI_STATE.with(|cell| {
+                        cell.try_borrow()
+                            .map(|s| s.subclassed_flyout_hwnds.contains(&key))
+                            .unwrap_or(false)
+                    });
+                    if !already
+                        && (fns.set_subclass)(
+                            hwnd,
+                            Some(flyout_subclass_proc),
+                            FLYOUT_SUBCLASS_ID,
+                            0,
+                        ) != 0
+                    {
+                        UI_STATE.with(|cell| {
+                            if let Ok(mut state) = cell.try_borrow_mut() {
+                                state.subclassed_flyout_hwnds.insert(key);
+                            }
+                        });
+                    }
+                }
+            }
         }
         after = hwnd;
+    }
+
+    if !include_menu_popups && enable {
+        return;
+    }
+
+    for cls in ["Xaml_WindowedPopupClass", "#32768"] {
+        let cls_w = wide_z(cls);
+        let mut after_p = HWND::default();
+        for _ in 0..16 {
+            let Ok(hwnd) = FindWindowExW(None, Some(after_p), PCWSTR(cls_w.as_ptr()), None) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            if GetWindowThreadProcessId(hwnd, None) == cur_tid
+                && (!enable || IsWindowVisible(hwnd).as_bool())
+            {
+                apply_hwnd_flyout_backdrop(hwnd, cfg, enable);
+            }
+            after_p = hwnd;
+        }
     }
 }
 
@@ -12186,7 +12306,28 @@ mod tests {
 
     #[test]
     fn compute_clamped_island_rect_bounds_and_safety() {
-        assert_eq!(TAP_SHARED_VERSION, 50);
+        assert_eq!(TAP_SHARED_VERSION, 51);
+        let mut fly_cfg = TapConfigSnapshot {
+            enabled: true,
+            mode: TAP_MODE_CLEAR,
+            style_tray_menus: true,
+            ..Default::default()
+        };
+        assert_eq!(super::flyout_swca_policy(&fly_cfg, false), (0, 0, 0));
+        assert_eq!(super::flyout_swca_policy(&fly_cfg, true), (2, 2, 0));
+        fly_cfg.mode = TAP_MODE_BLUR;
+        assert_eq!(super::flyout_swca_policy(&fly_cfg, true).0, 3);
+        fly_cfg.mode = TAP_MODE_ACRYLIC;
+        assert_eq!(super::flyout_swca_policy(&fly_cfg, true).0, 4);
+        fly_cfg.mode = TAP_MODE_SOLID;
+        assert_eq!(super::flyout_swca_policy(&fly_cfg, true).0, 1);
+        assert_ne!(
+            super::flyout_xaml_fill_argb(&fly_cfg) >> 24,
+            super::flyout_xaml_fill_argb(&TapConfigSnapshot {
+                mode: TAP_MODE_CLEAR,
+                ..fly_cfg
+            }) >> 24
+        );
         assert_eq!(TAP_SHARED_SIZE, 528);
         assert_eq!(std::mem::size_of::<TapSharedState>(), TAP_SHARED_SIZE);
         assert_eq!(std::mem::offset_of!(TapSharedState, metrics_seq), 100);
