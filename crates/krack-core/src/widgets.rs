@@ -1,22 +1,12 @@
-//! Platform-independent configuration, 54-widget catalog metadata, JSON serialization,
-//! placement helpers, and pure logic formatters (Word Clock, Calendar, Dot-Matrix, Math, World TZ,
-//! Countdown, Life Progress, BCD Clock, Solar/Lunar, LRC Lyrics, GitHub Heatmap, FX Rates)
-//! for Desktop Widgets. Zero Windows API usage.
+//! Platform-independent configuration, catalog metadata, JSON serialization,
+//! placement helpers, and pure logic formatters (Word Clock, Calendar, Dot-Matrix, World TZ,
+//! Countdown, Life Progress, GitHub Heatmap) for Desktop Widgets. Zero Windows API usage.
 
 use crate::config::field;
 use crate::json::Json;
 use crate::{Error, Result};
 
 pub const MAX_WIDGETS: usize = 64;
-
-pub const WIDGET_ACCENT_PRESETS: &[(&str, u32)] = &[
-    ("Platinum", 0xF5F5F7),
-    ("Nothing", 0xD71921),
-    ("Silver", 0xA1A1AA),
-    ("Steel", 0x94A3B8),
-    ("Champagne", 0xD6C3A5),
-    ("Sage", 0x86A789),
-];
 
 pub const WIDGET_SURFACES: &[(&str, &str)] = &[
     ("auto", "Auto"),
@@ -1210,19 +1200,6 @@ pub fn word_clock_state(hour24: u32, minute: u32) -> WordClockState {
     }
 }
 
-/// Japanese Kanji weekday string (`0 = Sunday .. 6 = Saturday`, `#49`).
-pub fn kanji_weekday(dow: u32) -> &'static str {
-    match dow % 7 {
-        0 => "日曜日",
-        1 => "月曜日",
-        2 => "火曜日",
-        3 => "水曜日",
-        4 => "木曜日",
-        5 => "金曜日",
-        _ => "土曜日",
-    }
-}
-
 pub fn days_in_month(year: i32, month: u32) -> u8 {
     let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
     match month {
@@ -1467,231 +1444,6 @@ pub fn wmo_weather_info(code: i32) -> (&'static str, WeatherGlyphKind) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DockEntry {
-    pub label: String,
-    pub target: String,
-}
-
-pub fn parse_dock_entries(param: &str) -> Vec<DockEntry> {
-    let source = if param.trim().is_empty() {
-        "Explorer=explorer.exe|Browser=https://google.com|Terminal=wt.exe|Notepad=notepad.exe|Calc=calc.exe"
-    } else {
-        param
-    };
-    let mut out = Vec::new();
-    for part in source.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some((label, target)) = part.split_once('=') {
-            let l = label.trim();
-            let t = target.trim();
-            if !t.is_empty() {
-                out.push(DockEntry {
-                    label: if l.is_empty() { t.into() } else { l.into() },
-                    target: t.into(),
-                });
-            }
-        } else {
-            let label = part
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(part)
-                .trim_end_matches(".exe")
-                .trim_end_matches(".lnk")
-                .to_string();
-            out.push(DockEntry {
-                label: if label.is_empty() { "App".into() } else { label },
-                target: part.into(),
-            });
-        }
-        if out.len() >= 8 {
-            break;
-        }
-    }
-    out
-}
-
-pub fn parse_ticker_symbols(param: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in param.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let sym = raw
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
-            .collect::<String>()
-            .to_ascii_uppercase();
-        if !sym.is_empty() && !out.contains(&sym) {
-            out.push(sym);
-            if out.len() >= 2 {
-                break;
-            }
-        }
-    }
-    if out.is_empty() {
-        out.push("BTC".into());
-        out.push("NVDA".into());
-    }
-    out
-}
-
-pub fn is_known_crypto_symbol(sym: &str) -> Option<&'static str> {
-    match sym.to_ascii_uppercase().as_str() {
-        "BTC" => Some("bitcoin"),
-        "ETH" => Some("ethereum"),
-        "SOL" => Some("solana"),
-        "BNB" => Some("binancecoin"),
-        "XRP" => Some("ripple"),
-        "DOGE" => Some("dogecoin"),
-        "ADA" => Some("cardano"),
-        "TON" => Some("the-open-network"),
-        "AVAX" => Some("avalanche-2"),
-        "LINK" => Some("chainlink"),
-        "LTC" => Some("litecoin"),
-        "DOT" => Some("polkadot"),
-        "TRX" => Some("tron"),
-        "SUI" => Some("sui"),
-        "PEPE" => Some("pepe"),
-        _ => None,
-    }
-}
-
-/// Safe recursive-descent math expression evaluator for `#20 Translucent Spotlight Pill`.
-pub fn eval_spotlight_math(raw: &str) -> Option<f64> {
-    let cleaned: String = raw
-        .trim()
-        .trim_start_matches('=')
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if cleaned.is_empty()
-        || !cleaned
-            .bytes()
-            .any(|b| matches!(b, b'+' | b'-' | b'*' | b'/' | b'%' | b'('))
-    {
-        return None;
-    }
-    let bytes = cleaned.as_bytes();
-    let mut pos = 0usize;
-    let val = parse_expr(bytes, &mut pos)?;
-    if pos != bytes.len() || !val.is_finite() {
-        return None;
-    }
-    Some(val)
-}
-
-fn parse_expr(bytes: &[u8], pos: &mut usize) -> Option<f64> {
-    let mut acc = parse_term(bytes, pos)?;
-    while *pos < bytes.len() {
-        match bytes[*pos] {
-            b'+' => {
-                *pos += 1;
-                acc += parse_term(bytes, pos)?;
-            }
-            b'-' => {
-                *pos += 1;
-                acc -= parse_term(bytes, pos)?;
-            }
-            _ => break,
-        }
-    }
-    Some(acc)
-}
-
-fn parse_term(bytes: &[u8], pos: &mut usize) -> Option<f64> {
-    let mut acc = parse_factor(bytes, pos)?;
-    while *pos < bytes.len() {
-        match bytes[*pos] {
-            b'*' => {
-                *pos += 1;
-                acc *= parse_factor(bytes, pos)?;
-            }
-            b'/' => {
-                *pos += 1;
-                let rhs = parse_factor(bytes, pos)?;
-                if rhs.abs() < f64::EPSILON {
-                    return None;
-                }
-                acc /= rhs;
-            }
-            b'%' => {
-                *pos += 1;
-                let rhs = parse_factor(bytes, pos)?;
-                if rhs.abs() < f64::EPSILON {
-                    return None;
-                }
-                acc %= rhs;
-            }
-            _ => break,
-        }
-    }
-    Some(acc)
-}
-
-fn parse_factor(bytes: &[u8], pos: &mut usize) -> Option<f64> {
-    if *pos >= bytes.len() {
-        return None;
-    }
-    if bytes[*pos] == b'+' {
-        *pos += 1;
-        return parse_factor(bytes, pos);
-    }
-    if bytes[*pos] == b'-' {
-        *pos += 1;
-        return Some(-parse_factor(bytes, pos)?);
-    }
-    if bytes[*pos] == b'(' {
-        *pos += 1;
-        let inner = parse_expr(bytes, pos)?;
-        if *pos >= bytes.len() || bytes[*pos] != b')' {
-            return None;
-        }
-        *pos += 1;
-        return Some(inner);
-    }
-    let start = *pos;
-    let mut seen_dot = false;
-    while *pos < bytes.len() {
-        let b = bytes[*pos];
-        if b.is_ascii_digit() {
-            *pos += 1;
-        } else if b == b'.' && !seen_dot {
-            seen_dot = true;
-            *pos += 1;
-        } else {
-            break;
-        }
-    }
-    if *pos == start {
-        return None;
-    }
-    let slice = std::str::from_utf8(&bytes[start..*pos]).ok()?;
-    slice.parse::<f64>().ok()
-}
-
-pub fn format_math_result(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
-        format!("{}", v.round() as i64)
-    } else {
-        let s = format!("{v:.6}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    }
-}
-
-// ---------- Phase 7 Pure Logic Helpers (`#50..=#69`) ----------
-
-pub const CURATED_MINIMAL_QUOTES: &[(&str, &str)] = &[
-    ("Simplicity is the ultimate sophistication.", "da Vinci"),
-    ("Less, but better.", "Dieter Rams"),
-    ("Focus is saying no to a hundred good ideas.", "Steve Jobs"),
-    ("Order is the shape upon which beauty depends.", "Pearl S. Buck"),
-    ("Quiet the mind, and the work becomes sharp.", "Anonymous"),
-    ("Remove anything that does not serve the signal.", "Minimalist Note"),
-    ("Consistency outperforms intensity.", "Anonymous"),
-    ("Good design is as little design as possible.", "Dieter Rams"),
-    ("Make it work, make it clear, make it fast.", "Engineering Axiom"),
-    ("Calm space creates clear thought.", "Anonymous"),
-    ("Small disciplined steps compound silently.", "Anonymous"),
-    ("Perfection is achieved when nothing is left to take away.", "Saint-Exupéry"),
-];
-
 pub fn parse_countdown_param(param: &str) -> (String, (i32, u32, u32)) {
     let mut parts = param.splitn(2, ',');
     let label = parts.next().unwrap_or("Target").trim();
@@ -1760,107 +1512,6 @@ pub fn year_month_day_progress(
     (year_pct, month_pct, week_pct, day_pct)
 }
 
-pub fn bcd_clock_columns(hour: u8, minute: u8, second: u8) -> [u8; 6] {
-    [
-        (hour / 10) & 0x0F,
-        (hour % 10) & 0x0F,
-        (minute / 10) & 0x0F,
-        (minute % 10) & 0x0F,
-        (second / 10) & 0x0F,
-        (second % 10) & 0x0F,
-    ]
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum SunMoonParam {
-    Auto,
-    Coords {
-        lat: f64,
-        lon: f64,
-        label: Option<String>,
-    },
-    City(String),
-}
-
-/// Parses the `sun_moon_arc` widget parameter.
-///
-/// Empty strings, `"auto"`, and the accidental legacy default `"34.5,69.2,Kabul"`
-/// resolve to `SunMoonParam::Auto` so existing users automatically switch to their
-/// own detected location without losing manual `"Kabul"` city lookups.
-pub fn parse_sun_moon_param(param: &str) -> SunMoonParam {
-    let trimmed = param.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-        return SunMoonParam::Auto;
-    }
-    let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
-    if parts.len() == 3
-        && parts[0] == "34.5"
-        && parts[1] == "69.2"
-        && parts[2].eq_ignore_ascii_case("kabul")
-    {
-        return SunMoonParam::Auto;
-    }
-    if parts.len() >= 2 {
-        if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-            if lat.is_finite()
-                && lon.is_finite()
-                && (-90.0..=90.0).contains(&lat)
-                && (-180.0..=180.0).contains(&lon)
-            {
-                let label = parts
-                    .get(2)
-                    .copied()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                return SunMoonParam::Coords { lat, lon, label };
-            }
-        }
-    }
-    SunMoonParam::City(trimmed.to_string())
-}
-
-/// Returns `(sun_arc_progress_0_to_1, moon_illum_0_to_1, moon_phase_name)`.
-pub fn solar_lunar_snapshot(
-    lat: f64,
-    _lon: f64,
-    year: i32,
-    month: u32,
-    day: u32,
-    local_hour: f64,
-) -> (f32, f32, &'static str) {
-    let mut doy = 0u32;
-    for m in 1..month.clamp(1, 12) {
-        doy += u32::from(days_in_month(year, m));
-    }
-    doy += day.clamp(1, 31);
-    let decl_deg = -23.44 * ((2.0 * std::f64::consts::PI / 365.0) * (f64::from(doy) + 10.0)).cos();
-    let lat_rad = lat.clamp(-65.0, 65.0).to_radians();
-    let decl_rad = decl_deg.to_radians();
-    let cos_ha = (-lat_rad.tan() * decl_rad.tan()).clamp(-0.98, 0.98);
-    let half_day_h = cos_ha.acos().to_degrees() / 15.0;
-    let sunrise = (12.0 - half_day_h).clamp(1.0, 11.0);
-    let sunset = (12.0 + half_day_h).clamp(13.0, 23.0);
-    let sun_t = ((local_hour - sunrise) / (sunset - sunrise)).clamp(0.0, 1.0) as f32;
-
-    // Lunar synodic phase relative to known new moon JDN 2451550.1 (2000-01-06).
-    let jdn = gregorian_jdn(year, month.clamp(1, 12), day.clamp(1, 31)) as f64 + (local_hour - 12.0) / 24.0;
-    let days_since = jdn - 2_451_550.1;
-    let synodic = 29.530_588_853;
-    let phase = ((days_since % synodic) + synodic) % synodic / synodic;
-    let illum = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * phase).cos())) as f32;
-    let label = match phase {
-        p if !(0.06..0.94).contains(&p) => "NEW",
-        p if p < 0.22 => "WAXING CRESC",
-        p if p < 0.29 => "FIRST QTR",
-        p if p < 0.46 => "WAXING GIB",
-        p if p < 0.55 => "FULL",
-        p if p < 0.72 => "WANING GIB",
-        p if p < 0.79 => "LAST QTR",
-        _ => "WANING CRESC",
-    };
-    (sun_t, illum.clamp(0.0, 1.0), label)
-}
-
 /// Normalizes a GitHub username, `@handle`, or `github.com/<user>` URL into a bare handle.
 pub fn normalize_github_username(raw: &str) -> String {
     let mut s = raw.trim();
@@ -1915,28 +1566,6 @@ pub fn parse_github_contribution_levels(html: &str) -> Vec<u8> {
     out
 }
 
-/// Splits a custom quote parameter (`"Quote — Author | Quote 2 - Author 2"`) into `(quote, author)`.
-/// Falls back to author `"CUSTOM"` when omitted.
-pub fn parse_quote_entry(raw: &str, index: usize) -> (String, String) {
-    let entries: Vec<&str> = raw
-        .split('|')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if entries.is_empty() {
-        return (String::new(), "CUSTOM".into());
-    }
-    let chosen = entries[index % entries.len()];
-    if let Some((q, a)) = chosen.rsplit_once(" — ").or_else(|| chosen.rsplit_once(" - ")) {
-        let q = q.trim();
-        let a = a.trim();
-        if !q.is_empty() && !a.is_empty() {
-            return (q.to_string(), a.to_string());
-        }
-    }
-    (chosen.to_string(), "CUSTOM".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1967,13 +1596,6 @@ mod tests {
         let (yp, mp, wp, dp) = year_month_day_progress(2026, 1, 1, 12, 0);
         assert!((dp - 50.0).abs() < 0.1);
         assert!(yp < 1.0 && mp < 5.0 && (0.0..=100.0).contains(&wp));
-
-        assert_eq!(bcd_clock_columns(23, 59, 8), [2, 3, 5, 9, 0, 8]);
-
-        let (sun_t, moon_i, phase) = solar_lunar_snapshot(34.5, 69.2, 2026, 12, 25, 12.0);
-        assert!((0.0..=1.0).contains(&sun_t));
-        assert!((0.0..=1.0).contains(&moon_i));
-        assert!(!phase.is_empty());
 
         let gh = parse_github_contribution_levels(r#"<td data-level="0"></td><td data-level="4"></td>"#);
         assert_eq!(gh, vec![0, 4]);
@@ -2069,19 +1691,13 @@ mod tests {
     }
 
     #[test]
-    fn math_eval_world_tz_and_dots_work() {
-        assert_eq!(eval_spotlight_math("=24*365"), Some(8760.0));
-        assert_eq!(eval_spotlight_math("(12 + 8) / 4"), Some(5.0));
-        assert_eq!(eval_spotlight_math("10 / 0"), None);
-        assert_eq!(eval_spotlight_math("notepad"), None);
-
+    fn world_tz_and_dots_work() {
         assert_eq!(world_city_utc_offset_min("London"), Some(0));
         assert_eq!(world_city_utc_offset_min("Tokyo"), Some(540));
         assert_eq!(world_city_utc_offset_min("Kabul"), Some(270));
         assert_eq!(world_city_utc_offset_min("UTC-5:30"), Some(-330));
 
         assert_eq!(dot_glyph_5x7('0')[0], 0x0E);
-        assert_eq!(kanji_weekday(1), "月曜日");
     }
 
     #[test]
@@ -2107,62 +1723,6 @@ mod tests {
         assert_eq!(store_p.find("minimal").unwrap().widgets.len(), 2);
         assert!(store.remove("Minimal"));
         assert!(store.presets.is_empty());
-    }
-
-    #[test]
-    fn parse_quote_entry_splits_multiple_quotes_and_authors() {
-        let raw = "Stay focused — Seneca | Ship small things - Maker | Just breathe";
-        assert_eq!(
-            parse_quote_entry(raw, 0),
-            ("Stay focused".into(), "Seneca".into())
-        );
-        assert_eq!(
-            parse_quote_entry(raw, 1),
-            ("Ship small things".into(), "Maker".into())
-        );
-        assert_eq!(
-            parse_quote_entry(raw, 2),
-            ("Just breathe".into(), "CUSTOM".into())
-        );
-        assert_eq!(
-            parse_quote_entry(raw, 3),
-            ("Stay focused".into(), "Seneca".into())
-        );
-        assert_eq!(parse_quote_entry("   ", 0), ("".into(), "CUSTOM".into()));
-    }
-
-    #[test]
-    fn parse_sun_moon_param_migrates_legacy_default_and_parses_all_forms() {
-        assert_eq!(parse_sun_moon_param(""), SunMoonParam::Auto);
-        assert_eq!(parse_sun_moon_param("   "), SunMoonParam::Auto);
-        assert_eq!(parse_sun_moon_param("auto"), SunMoonParam::Auto);
-        assert_eq!(parse_sun_moon_param("AUTO"), SunMoonParam::Auto);
-        assert_eq!(parse_sun_moon_param("34.5,69.2,Kabul"), SunMoonParam::Auto);
-        assert_eq!(parse_sun_moon_param("34.5, 69.2, kabul"), SunMoonParam::Auto);
-        assert_eq!(
-            parse_sun_moon_param("28.6,77.2,New Delhi"),
-            SunMoonParam::Coords {
-                lat: 28.6,
-                lon: 77.2,
-                label: Some("New Delhi".into()),
-            }
-        );
-        assert_eq!(
-            parse_sun_moon_param("51.5,-0.1"),
-            SunMoonParam::Coords {
-                lat: 51.5,
-                lon: -0.1,
-                label: None,
-            }
-        );
-        assert_eq!(
-            parse_sun_moon_param("Tokyo"),
-            SunMoonParam::City("Tokyo".into())
-        );
-        assert_eq!(
-            parse_sun_moon_param("Kabul"),
-            SunMoonParam::City("Kabul".into())
-        );
     }
 
     #[test]

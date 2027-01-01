@@ -94,6 +94,7 @@ pub struct AudioController {
     wake: Option<Event>,
     worker: Option<JoinHandle<()>>,
     last_other_check: Instant,
+    last_worker_spawn: Instant,
 }
 
 impl Default for AudioController {
@@ -113,6 +114,7 @@ impl AudioController {
             wake: Event::new(false, false).ok(),
             worker: None,
             last_other_check: Instant::now() - Duration::from_secs(5),
+            last_worker_spawn: Instant::now() - Duration::from_secs(5),
         }
     }
 
@@ -240,6 +242,13 @@ impl AudioController {
         if let Some(handle) = &self.worker {
             if handle.is_finished() {
                 let _ = self.worker.take().unwrap().join();
+                if self.last_worker_spawn.elapsed() >= Duration::from_secs(3) {
+                    self.last_worker_spawn = Instant::now();
+                    self.reconcile_worker();
+                    if self.worker.is_some() {
+                        return;
+                    }
+                }
             } else {
                 // Active audio worker polls WASAPI session status on its own thread.
                 return;

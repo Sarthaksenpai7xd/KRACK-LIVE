@@ -879,6 +879,7 @@ impl VideoSession {
                 owner_shared.owner_done.set();
                 owner_shared.ack.set();
                 owner_shared.snapshot_done.set();
+                owner_shared.swap_done.set();
             })
             .map_err(|error| Error::new(format!("media owner: {error}")))?;
         Ok(Self {
@@ -1660,6 +1661,10 @@ impl MediaOwner {
         self.domains.clear();
         self.timer = None;
         self.shared.finished.store(true, Ordering::Relaxed);
+        if self.shared.swap_dirty.swap(false, Ordering::AcqRel) {
+            *self.shared.swap_result.lock().unwrap() = Err(Error::new("media session stopped"));
+        }
+        self.shared.swap_done.set();
         for control in self.shared.bindings() {
             control.alive.store(false, Ordering::Relaxed);
             control.retired.store(true, Ordering::Relaxed);
@@ -3191,12 +3196,27 @@ impl MediaOwner {
         for mut item in prepared {
             let p_idx = item.p_idx;
             let old_domain_idx = item.old_domain_idx;
+            let mut released = false;
             for _ in 0..40 {
                 match self.release_gpu(p_idx) {
-                    Ok(true) => break,
+                    Ok(true) => {
+                        released = true;
+                        break;
+                    }
                     Ok(false) => std::thread::sleep(std::time::Duration::from_millis(1)),
-                    Err(_) => break,
+                    Err(error) => {
+                        if outcome.is_ok() {
+                            outcome = Err(error);
+                        }
+                        break;
+                    }
                 }
+            }
+            if !released {
+                if outcome.is_ok() {
+                    outcome = Err(Error::new("GPU still busy during swap"));
+                }
+                continue;
             }
             self.presenters[p_idx].transition_complete = None;
             self.presenters[p_idx].transition_ms = item.req.transition_ms;

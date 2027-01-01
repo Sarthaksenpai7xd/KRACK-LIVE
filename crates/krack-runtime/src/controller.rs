@@ -5635,7 +5635,6 @@ impl Controller {
                 }
             }
         }
-        playlists::save_playlists(&lists)?;
         let mut assign = Command::default();
         assign.verb = "assign".into();
         assign.assignments = assignments;
@@ -7622,7 +7621,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         Some(QueuedMsg::ExplorerEvent {
             is_cabinet_show: w.0 != 0,
         })
-    } else if message == WM_QUERYENDSESSION || message == WM_ENDSESSION || message == WM_CLOSE {
+    } else if message == WM_QUERYENDSESSION {
+        return LRESULT(1);
+    } else if message == WM_ENDSESSION {
+        if w.0 != 0 {
+            SHUTDOWN_SIGNALED.store(true, Ordering::Release);
+            Some(QueuedMsg::Shutdown)
+        } else {
+            return LRESULT(0);
+        }
+    } else if message == WM_CLOSE {
         SHUTDOWN_SIGNALED.store(true, Ordering::Release);
         Some(QueuedMsg::Shutdown)
     } else {

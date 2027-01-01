@@ -1,7 +1,7 @@
 use krack_core::json::Json;
 use krack_core::playlist::Playlist;
 use krack_core::{Error, Result};
-use krack_win::fileio::{read_json, write_json, MESSAGE_LIMIT};
+use krack_win::fileio::read_json;
 use krack_win::paths;
 use std::collections::BTreeSet;
 
@@ -29,25 +29,6 @@ pub fn load_playlists() -> Result<Vec<Playlist>> {
     Ok(result)
 }
 
-pub fn save_playlists(lists: &[Playlist]) -> Result<()> {
-    if lists.len() > 16 {
-        return Err(Error::new("Playlist limit"));
-    }
-    let mut array = Json::array();
-    let mut ids = BTreeSet::new();
-    for playlist in lists {
-        let value = Playlist::parse(&playlist.json())?;
-        if !ids.insert(value.id.clone()) {
-            return Err(Error::new("Duplicate playlist ID"));
-        }
-        array.push(value.json());
-    }
-    if array.dump().len() > 512 * 1024 {
-        return Err(Error::new("Playlist metadata bound"));
-    }
-    write_json(&paths::data_directory()?.join("playlists.json"), &array)
-}
-
 pub fn read_library() -> Result<Json> {
     let file = paths::data_directory()?
         .join("Library")
@@ -56,9 +37,4 @@ pub fn read_library() -> Result<Json> {
         return Ok(Json::array());
     }
     read_json(&file, 512 * 1024)
-}
-
-#[allow(dead_code)]
-fn unused(_: usize) {
-    let _ = MESSAGE_LIMIT;
 }

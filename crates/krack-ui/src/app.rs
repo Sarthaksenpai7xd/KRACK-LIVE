@@ -3124,51 +3124,76 @@ impl App {
         if !matches!(self.fit.as_str(), "fill" | "fit" | "stretch" | "center") {
             self.fit = "fill".into();
         }
-        let tb_path = self.directory.join("taskbar.json");
-        if tb_path.is_file() {
-            if let Ok(parsed) = fileio::read_json(&tb_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| TaskbarSettings::parse(&v))
-            {
-                self.taskbar = parsed;
+        fn load_optional_tool_cfg<T>(
+            dir: &Path,
+            name: &str,
+            parse: impl FnOnce(&Json) -> Result<T>,
+            broken: &mut bool,
+        ) -> Option<T> {
+            let path = dir.join(name);
+            if !path.is_file() {
+                return None;
+            }
+            match fileio::read_json(&path, fileio::MESSAGE_LIMIT).and_then(|v| parse(&v)) {
+                Ok(parsed) => Some(parsed),
+                Err(_) => {
+                    let backup = path.with_extension("json.corrupt");
+                    if !backup.exists() {
+                        let _ = std::fs::copy(&path, &backup);
+                    }
+                    *broken = true;
+                    None
+                }
             }
         }
-        let top_bar_path = self.directory.join("top-bar.json");
-        if top_bar_path.is_file() {
-            if let Ok(parsed) = fileio::read_json(&top_bar_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| TopBarSettings::parse(&v))
-            {
-                self.top_bar = parsed;
-            }
+        if let Some(parsed) = load_optional_tool_cfg(
+            &self.directory,
+            "taskbar.json",
+            TaskbarSettings::parse,
+            &mut selection_broken,
+        ) {
+            self.taskbar = parsed;
         }
-        let sm_path = self.directory.join("start-menu.json");
-        if sm_path.is_file() {
-            if let Ok(parsed) = fileio::read_json(&sm_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| StartMenuSettings::parse(&v))
-            {
-                self.start_menu = parsed;
-            }
+        if let Some(parsed) = load_optional_tool_cfg(
+            &self.directory,
+            "top-bar.json",
+            TopBarSettings::parse,
+            &mut selection_broken,
+        ) {
+            self.top_bar = parsed;
         }
-        let pnl_path = self.directory.join("shell-panels.json");
-        if pnl_path.is_file() {
-            if let Ok(parsed) = fileio::read_json(&pnl_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| ShellPanelsSettings::parse(&v))
-            {
-                self.shell_panels = parsed;
-            }
+        if let Some(parsed) = load_optional_tool_cfg(
+            &self.directory,
+            "start-menu.json",
+            StartMenuSettings::parse,
+            &mut selection_broken,
+        ) {
+            self.start_menu = parsed;
         }
-        let exp_path = self.directory.join("explorer.json");
-        if exp_path.is_file() {
-            if let Ok(parsed) = fileio::read_json(&exp_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| ExplorerSettings::parse(&v))
-            {
-                self.explorer = parsed;
-            }
+        if let Some(parsed) = load_optional_tool_cfg(
+            &self.directory,
+            "shell-panels.json",
+            ShellPanelsSettings::parse,
+            &mut selection_broken,
+        ) {
+            self.shell_panels = parsed;
+        }
+        if let Some(parsed) = load_optional_tool_cfg(
+            &self.directory,
+            "explorer.json",
+            ExplorerSettings::parse,
+            &mut selection_broken,
+        ) {
+            self.explorer = parsed;
         }
         let w_path = self.directory.join("widgets.json");
         if w_path.is_file() {
-            if let Ok(mut parsed) = fileio::read_json(&w_path, fileio::MESSAGE_LIMIT)
-                .and_then(|v| WidgetsSettings::parse(&v))
-            {
+            if let Some(mut parsed) = load_optional_tool_cfg(
+                &self.directory,
+                "widgets.json",
+                WidgetsSettings::parse,
+                &mut selection_broken,
+            ) {
                 let work_w = self.primary_work_area_dip().2;
                 if parsed.migrate_legacy_default_clock(work_w) {
                     let _ = fileio::write_json(&w_path, &parsed.json());
@@ -10815,15 +10840,33 @@ impl App {
                     .and_then(|v| WidgetsSettings::parse(&v))
                 {
                     let mut moved = false;
+                    let mut param_changed = false;
                     for cur in &mut self.widgets.widgets {
                         if let Some(dw) = disk.widgets.iter().find(|d| d.uid == cur.uid) {
-                            if cur.x != dw.x || cur.y != dw.y || cur.monitor != dw.monitor {
+                            let editing_param =
+                                self.focused == EDT_WGT_PARAM && self.wgt_loaded_uid == cur.uid;
+                            if cur.x != dw.x
+                                || cur.y != dw.y
+                                || cur.monitor != dw.monitor
+                                || cur.scale_pct != dw.scale_pct
+                                || cur.locked != dw.locked
+                                || (!editing_param && cur.param != dw.param)
+                            {
                                 cur.x = dw.x;
                                 cur.y = dw.y;
                                 cur.monitor = dw.monitor.clone();
+                                cur.scale_pct = dw.scale_pct;
+                                cur.locked = dw.locked;
+                                if !editing_param && cur.param != dw.param {
+                                    cur.param = dw.param.clone();
+                                    param_changed = true;
+                                }
                                 moved = true;
                             }
                         }
+                    }
+                    if param_changed {
+                        self.wgt_loaded_uid.clear();
                     }
                     if moved {
                         self.set_controls();
@@ -11586,6 +11629,13 @@ fn run_job(
                 command.verb = "taskbar-restore".into();
                 command.payload = disabled.json();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(
+                            &reply,
+                            "error",
+                            "Taskbar restore failed",
+                        )));
+                    }
                     result.reply = reply;
                 } else {
                     krack_win::taskbar::TaskbarController::new().restore();
@@ -11630,6 +11680,13 @@ fn run_job(
                 command.verb = "top-bar-restore".into();
                 command.payload = disabled.json();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(
+                            &reply,
+                            "error",
+                            "Top Bar restore failed",
+                        )));
+                    }
                     result.reply = reply;
                 } else {
                     result.reply = status_value(identity);
@@ -11690,6 +11747,13 @@ fn run_job(
                 command.verb = "start-menu-restore".into();
                 command.payload = disabled.json();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(
+                            &reply,
+                            "error",
+                            "Start Menu restore failed",
+                        )));
+                    }
                     result.reply = reply;
                 } else {
                     krack_win::start_menu::StartMenuController::new().restore();
@@ -11738,6 +11802,9 @@ fn run_job(
                 command.verb = "shell-panels-restore".into();
                 command.payload = disabled.json();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(&reply, "error", "Panels restore failed")));
+                    }
                     result.reply = reply;
                 } else {
                     krack_win::shell_panels::ShellPanelsController::new().restore();
@@ -11783,6 +11850,13 @@ fn run_job(
                 command.verb = "explorer-restore".into();
                 command.payload = disabled.json();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(
+                            &reply,
+                            "error",
+                            "Explorer restore failed",
+                        )));
+                    }
                     result.reply = reply;
                 } else {
                     krack_win::explorer::ExplorerController::new().restore();
@@ -11830,6 +11904,13 @@ fn run_job(
                 let mut command = Command::default();
                 command.verb = "widgets-restore".into();
                 if let Ok(reply) = send_command(identity, &command) {
+                    if reply.bool_field("ok") == Some(false) {
+                        return Err(Error::new(text(
+                            &reply,
+                            "error",
+                            "Desktop Widgets restore failed",
+                        )));
+                    }
                     result.reply = reply;
                 } else {
                     result.reply = status_value(identity);

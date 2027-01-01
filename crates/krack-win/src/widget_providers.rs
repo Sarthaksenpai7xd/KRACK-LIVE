@@ -1,51 +1,30 @@
-//! Real-time, low-overhead data providers & OS action handlers for all 31 Desktop Widgets:
-//! - Hardware specs, Uptime, Fixed Drives, Display resolution/Hz (`#31`, `#33`, `#35`)
-//! - Sparkline rolling 60s history rings (`#29`, `#30`, `#32`)
-//! - System Power / AC-DC / Battery Rate W + Bluetooth connected devices & battery (`#15`, `#34`, `#21`)
-//! - CoreAudio Master Volume / Render Mute / Mic Mute / Endpoint Name + DXVA2/LCD Brightness + Screenshot / Sleep / Desktop Icons (`#14`, `#21`)
-//! - On-demand WinHTTP background worker for Open-Meteo Weather & Stock/Crypto Tickers (`#10`, `#13`, `#19`)
-//! - On-demand dynamic ICMP ping worker (`#32`)
-//! - On-demand WASAPI loopback 512-FFT 32-band audio spectrum worker with strict 0% CPU silence gate (`#25`, `#26`)
-//! - On-demand GSMTC Now Playing media session worker + Play/Pause/Prev/Next actions (`#27`)
-//! - Start Menu `.lnk` indexer + math/URL/app Spotlight launcher (`#20`)
-//! - WIC downscaled Polaroid photo frame cache (`#18`)
+//! Real-time, low-overhead data providers & OS action handlers for Desktop Widgets and Island:
+//! - Uptime, Fixed Drives, Sparkline rolling history, Power/Battery, Brightness, Weather, Ping, and GSMTC Media Session.
 
 use crate::handles::OwnedHandle;
 use crate::imaging;
-use crate::imaging::Still;
 use crate::paths;
-use crate::session::windows_build;
-use crate::shell_icons::{default_browser_exe, shell_open, terminal_exe_path};
 use crate::strings::to_wide;
-use crate::telemetry::SystemTelemetry;
 use krack_core::telemetry::TelemetrySample;
-use krack_core::widgets::{
-    eval_spotlight_math, format_math_result, is_known_crypto_symbol, parse_ticker_symbols,
-    wmo_weather_info, WeatherGlyphKind,
-};
+use krack_core::widgets::{wmo_weather_info, WeatherGlyphKind};
 use krack_core::{Error, Json, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::f32::consts::PI;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{implement, GUID, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateDCW, DeleteDC, EnumDisplayMonitors, EnumDisplaySettingsW, GetDC, GetMonitorInfoW,
-    MonitorFromPoint, ReleaseDC, DEVMODEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
+    CreateDCW, DeleteDC, EnumDisplayMonitors, GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     IAudioMeterInformation,
 };
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA,
 };
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
@@ -57,35 +36,23 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW,
     GetVolumeInformationW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED, STGM_READ,
+    COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Power::{
     GetSystemPowerStatus, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
-use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-};
-use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformation, GetSystemInfo, GetSystemTimeAsFileTime, GetTickCount64,
-    GlobalMemoryStatusEx,
-    RelationProcessorCore, MEMORYSTATUSEX, SYSTEM_INFO, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
-};
-use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
     VK_SNAPSHOT,
 };
-use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW,
-    GW_CHILD, HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, WM_COMMAND, WM_SYSCOMMAND,
-};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 
 const SYSTEM_BATTERY_STATE_LEVEL: i32 = 5;
 /// Windows Display power-setting subgroup (`SUB_VIDEO`).
@@ -97,11 +64,6 @@ const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
 const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
 
 const GUID_POWER_SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
-const GUID_BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
-const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-    pid: 14,
-};
 
 // ---------------- Sparkline rolling 60s history (`#30`) ----------------
 
@@ -170,128 +132,6 @@ pub struct HardwareSpecs {
     pub gpu_vram_gb: f32,
     pub ram_total_gb: f32,
     pub os_label: String,
-}
-
-pub fn read_hardware_specs(telemetry: &mut SystemTelemetry) -> HardwareSpecs {
-    static CPU_CACHED: OnceLock<(String, u32, u32, f32, String)> = OnceLock::new();
-    let (cpu_name, cores, threads, ram_total_gb, os_label) = CPU_CACHED
-        .get_or_init(|| {
-            let cpu_name = read_cpu_brand_name();
-            let (cores, threads) = read_core_thread_counts();
-            let mut mem = MEMORYSTATUSEX {
-                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-                ..Default::default()
-            };
-            let ram_gb = if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
-                (mem.ullTotalPhys as f64 / (1024.0 * 1024.0 * 1024.0)) as f32
-            } else {
-                0.0
-            };
-            let b = windows_build();
-            let os = if b >= 22000 {
-                format!("Win 11 Build {b}")
-            } else {
-                format!("Win 10 Build {b}")
-            };
-            (cpu_name, cores, threads, ram_gb, os)
-        })
-        .clone();
-
-    let gpu = telemetry.gpu_hardware_info();
-    HardwareSpecs {
-        cpu_name,
-        cores,
-        threads,
-        gpu_name: compact_gpu_name(&gpu.name),
-        gpu_vram_gb: gpu.vram_gb,
-        ram_total_gb,
-        os_label,
-    }
-}
-
-fn read_cpu_brand_name() -> String {
-    let key_w = to_wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
-    let val_w = to_wide("ProcessorNameString");
-    let mut buf = vec![0u16; 256];
-    let mut size = (buf.len() * 2) as u32;
-    let st = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key_w.as_ptr()),
-            PCWSTR(val_w.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast::<c_void>()),
-            Some(&mut size),
-        )
-    };
-    if st.0 != 0 || size < 2 {
-        return "CPU".into();
-    }
-    let units = (size as usize / 2).min(buf.len());
-    let raw = String::from_utf16_lossy(&buf[..units]);
-    let clean = raw
-        .trim_end_matches('\0')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let clean = clean
-        .replace("(R)", "")
-        .replace("(TM)", "")
-        .replace("with Radeon Graphics", "")
-        .replace("12-Core Processor", "")
-        .replace("8-Core Processor", "")
-        .replace("16-Core Processor", "")
-        .replace("6-Core Processor", "")
-        .replace("4-Core Processor", "");
-    let trimmed = clean
-        .split('@')
-        .next()
-        .unwrap_or(&clean)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if trimmed.is_empty() {
-        "Processor".into()
-    } else {
-        trimmed
-    }
-}
-
-fn compact_gpu_name(raw: &str) -> String {
-    if raw.trim().is_empty() {
-        return "Integrated GPU".into();
-    }
-    raw.replace("NVIDIA GeForce ", "")
-        .replace("AMD Radeon(TM) ", "Radeon ")
-        .replace("Laptop GPU", "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn read_core_thread_counts() -> (u32, u32) {
-    let mut sys = SYSTEM_INFO::default();
-    unsafe { GetSystemInfo(&mut sys) };
-    let threads = sys.dwNumberOfProcessors.max(1);
-    let mut len = 0u32;
-    let _ = unsafe { GetLogicalProcessorInformation(None, &mut len) };
-    if len == 0 {
-        return (threads, threads);
-    }
-    let elem = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
-    let count = (len as usize) / elem.max(1);
-    let mut buf = vec![SYSTEM_LOGICAL_PROCESSOR_INFORMATION::default(); count + 1];
-    let mut bytes = (buf.len() * elem) as u32;
-    if unsafe { GetLogicalProcessorInformation(Some(buf.as_mut_ptr()), &mut bytes) }.is_err() {
-        return (threads, threads);
-    }
-    let actual = (bytes as usize) / elem;
-    let cores = buf[..actual]
-        .iter()
-        .filter(|info| info.Relationship == RelationProcessorCore)
-        .count() as u32;
-    (cores.max(1), threads)
 }
 
 pub fn system_uptime_secs() -> u64 {
@@ -410,36 +250,7 @@ pub fn scan_fixed_drives(filter_param: &str) -> Vec<DriveUsage> {
     out
 }
 
-// ---------------- Display Resolution & Hz (`#35`) ----------------
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DisplayInfo {
-    pub width: u32,
-    pub height: u32,
-    pub hz: u32,
-}
-
-pub fn read_primary_display_mode() -> DisplayInfo {
-    let mut dm = DEVMODEW {
-        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    if unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
-        DisplayInfo {
-            width: dm.dmPelsWidth,
-            height: dm.dmPelsHeight,
-            hz: dm.dmDisplayFrequency.max(60),
-        }
-    } else {
-        DisplayInfo {
-            width: 1920,
-            height: 1080,
-            hz: 60,
-        }
-    }
-}
-
-// ---------------- Power, Battery Rate & Bluetooth (`#15`, `#34`, `#21`) ----------------
+// ---------------- Power, Battery Rate & Bluetooth ----------------
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PowerAndBtSnapshot {
@@ -468,30 +279,27 @@ fn call_nt_power_info_fn() -> Option<unsafe extern "system" fn(i32, *const c_voi
 type PowerGetSchemeFn = unsafe extern "system" fn(*const c_void, *mut *mut GUID) -> u32;
 type PowerSetSchemeFn = unsafe extern "system" fn(*const c_void, *const GUID) -> u32;
 type LocalFreeFn = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
-
-fn power_scheme_fns() -> Option<(PowerGetSchemeFn, PowerSetSchemeFn, LocalFreeFn)> {
-    static FNS: OnceLock<Option<(usize, usize, usize)>> = OnceLock::new();
-    let triple = *FNS.get_or_init(|| unsafe {
+fn power_scheme_fns() -> Option<(PowerGetSchemeFn, LocalFreeFn)> {
+    static FNS: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+    let pair = *FNS.get_or_init(|| unsafe {
         let powr = GetModuleHandleW(windows::core::w!("powrprof.dll"))
             .or_else(|_| LoadLibraryW(windows::core::w!("powrprof.dll")))
             .ok()?;
         let get = GetProcAddress(powr, PCSTR(c"PowerGetActiveScheme".as_ptr().cast()))? as usize;
-        let set = GetProcAddress(powr, PCSTR(c"PowerSetActiveScheme".as_ptr().cast()))? as usize;
         let k32 = GetModuleHandleW(windows::core::w!("kernel32.dll")).ok()?;
         let lf = GetProcAddress(k32, PCSTR(c"LocalFree".as_ptr().cast()))? as usize;
-        Some((get, set, lf))
+        Some((get, lf))
     });
-    triple.map(|(g, s, l)| unsafe {
+    pair.map(|(g, l)| unsafe {
         (
             std::mem::transmute::<usize, PowerGetSchemeFn>(g),
-            std::mem::transmute::<usize, PowerSetSchemeFn>(s),
             std::mem::transmute::<usize, LocalFreeFn>(l),
         )
     })
 }
 
-pub fn is_power_saver_scheme() -> bool {
-    let Some((get_fn, _, local_free)) = power_scheme_fns() else {
+fn is_power_saver_scheme() -> bool {
+    let Some((get_fn, local_free)) = power_scheme_fns() else {
         return false;
     };
     let mut ptr: *mut GUID = std::ptr::null_mut();
@@ -503,26 +311,6 @@ pub fn is_power_saver_scheme() -> bool {
         let _ = local_free(ptr.cast());
     }
     active == GUID_POWER_SAVER
-}
-
-pub fn toggle_power_saver_scheme() -> bool {
-    let Some((get_fn, set_fn, local_free)) = power_scheme_fns() else {
-        return false;
-    };
-    let mut ptr: *mut GUID = std::ptr::null_mut();
-    if unsafe { get_fn(std::ptr::null(), &mut ptr) } != 0 || ptr.is_null() {
-        return false;
-    }
-    let active = unsafe { *ptr };
-    unsafe {
-        let _ = local_free(ptr.cast());
-    }
-    let target = if active == GUID_POWER_SAVER {
-        GUID_BALANCED
-    } else {
-        GUID_POWER_SAVER
-    };
-    unsafe { set_fn(std::ptr::null(), &target) == 0 }
 }
 
 pub fn read_power_snapshot(include_bt: bool) -> PowerAndBtSnapshot {
@@ -745,206 +533,22 @@ fn read_any_bt_battery_pct() -> Option<u8> {
     None
 }
 
-// ---------------- CoreAudio & Quick Actions (`#14`, `#21`) ----------------
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AudioState {
-    pub volume_pct: u8,
-    pub muted: bool,
-    pub mic_muted: bool,
-    pub output_name: String,
-    pub brightness_pct: u8,
-    pub desktop_icons_visible: bool,
-}
-
-fn default_endpoint_volume(flow: windows::Win32::Media::Audio::EDataFlow, read_name: bool) -> Option<(IAudioEndpointVolume, String)> {
-    let enum_obj: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
-    let device = unsafe { enum_obj.GetDefaultAudioEndpoint(flow, eConsole) }.ok()?;
-    let mut friendly = String::new();
-    if read_name {
-        if let Ok(store) = unsafe { device.OpenPropertyStore(STGM_READ) } {
-            let store: IPropertyStore = store;
-            if let Ok(mut prop) = unsafe { store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) } {
-                unsafe {
-                    let inner = &prop.Anonymous.Anonymous;
-                    if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
-                        if let Ok(s) = inner.Anonymous.pwszVal.to_string() {
-                            friendly = s;
-                        }
-                    }
-                    let _ = PropVariantClear(&mut prop);
-                }
-            }
-        }
-    }
-    let vol: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?;
-    Some((vol, friendly))
-}
-
-pub fn read_master_volume_only() -> (u8, bool) {
-    let mut pct = 50u8;
-    let mut muted = false;
-    if let Some((vol, _)) = default_endpoint_volume(eRender, false) {
-        if let Ok(scalar) = unsafe { vol.GetMasterVolumeLevelScalar() } {
-            pct = (scalar * 100.0).round().clamp(0.0, 100.0) as u8;
-        }
-        if let Ok(m) = unsafe { vol.GetMute() } {
-            muted = m.as_bool();
-        }
-    }
-    (pct, muted)
-}
-
-pub fn read_audio_and_quick_state(brightness_tracker: &BrightnessController) -> AudioState {
-    let mut out = AudioState {
-        volume_pct: 50,
-        muted: false,
-        mic_muted: false,
-        output_name: "Speakers".into(),
-        brightness_pct: brightness_tracker.current_pct(),
-        desktop_icons_visible: are_desktop_icons_visible(),
-    };
-    if let Some((vol, name)) = default_endpoint_volume(eRender, true) {
-        if let Ok(scalar) = unsafe { vol.GetMasterVolumeLevelScalar() } {
-            out.volume_pct = (scalar * 100.0).round().clamp(0.0, 100.0) as u8;
-        }
-        if let Ok(m) = unsafe { vol.GetMute() } {
-            out.muted = m.as_bool();
-        }
-        if !name.is_empty() {
-            out.output_name = compact_audio_name(&name);
-        }
-    }
-    if let Some((mic, _)) = default_endpoint_volume(eCapture, false) {
-        if let Ok(m) = unsafe { mic.GetMute() } {
-            out.mic_muted = m.as_bool();
-        }
-    }
-    out
-}
-
-fn compact_audio_name(raw: &str) -> String {
-    let s = raw.split('(').next().unwrap_or(raw).trim();
-    if s.is_empty() {
-        raw.trim().to_string()
-    } else {
-        s.to_string()
-    }
-}
-
-pub fn set_master_volume_pct(pct: u8) -> bool {
-    if let Some((vol, _)) = default_endpoint_volume(eRender, false) {
-        let level = f32::from(pct.min(100)) / 100.0;
-        if unsafe { vol.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok() {
-            if pct > 0 {
-                let _ = unsafe { vol.SetMute(false, std::ptr::null()) };
-            }
-            return true;
-        }
-    }
-    false
-}
-
-pub fn toggle_master_mute() -> Option<bool> {
-    let (vol, _) = default_endpoint_volume(eRender, false)?;
-    let cur = unsafe { vol.GetMute() }.ok()?.as_bool();
-    let next = !cur;
-    unsafe { vol.SetMute(next, std::ptr::null()) }.ok()?;
-    Some(next)
-}
-
-pub fn toggle_mic_mute() -> Option<bool> {
-    let (mic, _) = default_endpoint_volume(eCapture, false)?;
-    let cur = unsafe { mic.GetMute() }.ok()?.as_bool();
-    let next = !cur;
-    unsafe { mic.SetMute(next, std::ptr::null()) }.ok()?;
-    Some(next)
-}
-
-pub fn are_desktop_icons_visible() -> bool {
-    if let Some(list) = find_desktop_listview() {
-        return unsafe { IsWindowVisible(list) }.as_bool();
-    }
-    true
-}
-
-pub fn toggle_desktop_icons() -> bool {
-    if let Some(defview) = find_desktop_defview() {
-        // 0x7402 = Explorer "Show desktop icons" command
-        let _ = unsafe {
-            SendMessageTimeoutW(
-                defview,
-                WM_COMMAND,
-                WPARAM(0x7402),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                120,
-                None,
-            )
-        };
-        return true;
-    }
-    false
-}
-
-fn find_desktop_defview() -> Option<HWND> {
-    let prog_w = to_wide("Progman");
-    if let Ok(prog) = unsafe { FindWindowW(PCWSTR(prog_w.as_ptr()), None) } {
-        if !prog.0.is_null() {
-            let dv_w = to_wide("SHELLDLL_DefView");
-            if let Ok(dv) = unsafe { FindWindowExW(Some(prog), None, PCWSTR(dv_w.as_ptr()), None) }
-            {
-                if !dv.0.is_null() {
-                    return Some(dv);
-                }
-            }
-        }
-    }
-    let ww_w = to_wide("WorkerW");
-    let dv_w = to_wide("SHELLDLL_DefView");
-    let mut cur: Option<HWND> = None;
-    loop {
-        let Ok(w) = (unsafe { FindWindowExW(None, cur, PCWSTR(ww_w.as_ptr()), None) }) else {
-            break;
-        };
-        if w.0.is_null() {
-            break;
-        }
-        if let Ok(dv) = unsafe { FindWindowExW(Some(w), None, PCWSTR(dv_w.as_ptr()), None) } {
-            if !dv.0.is_null() {
-                return Some(dv);
-            }
-        }
-        cur = Some(w);
-    }
-    None
-}
-
-fn find_desktop_listview() -> Option<HWND> {
-    let dv = find_desktop_defview()?;
-    let lv = unsafe { GetWindow(dv, GW_CHILD) }.ok()?;
-    (!lv.0.is_null()).then_some(lv)
-}
-
 pub fn trigger_screenshot() {
-    if shell_open(HWND::default(), "open", "ms-screenclip:", "").is_err() {
+    let wide_verb = to_wide("open");
+    let wide_target = to_wide("ms-screenclip:");
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(wide_verb.as_ptr()),
+            PCWSTR(wide_target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
         send_vk_tap(VK_SNAPSHOT);
     }
-}
-
-pub fn trigger_sleep_display() {
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(420));
-        unsafe {
-            let _ = PostMessageW(
-                Some(HWND_BROADCAST),
-                WM_SYSCOMMAND,
-                WPARAM(SC_MONITORPOWER as usize),
-                LPARAM(2),
-            );
-        }
-    });
 }
 
 pub fn send_vk_tap(vk: VIRTUAL_KEY) {
@@ -1880,14 +1484,6 @@ impl Default for WeatherData {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct TickerQuote {
-    pub symbol: String,
-    pub price: f64,
-    pub change_pct: f64,
-    pub ok: bool,
-}
-
 // ---------------- Shared Worker Consumer Slots ----------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1909,17 +1505,13 @@ impl WorkerConsumer {
 #[derive(Clone, Debug, Default)]
 struct NetConsumerReq {
     weather_cities: Vec<String>,
-    need_ticker: bool,
-    ticker_syms: String,
 }
 
 #[derive(Default)]
 struct NetFeedShared {
     consumers: [NetConsumerReq; 2],
     weather: HashMap<String, WeatherData>,
-    tickers: HashMap<String, (u64, Vec<TickerQuote>)>,
     force_weather: bool,
-    force_ticker: bool,
     thread_running: bool,
     stop: bool,
     generation: u64,
@@ -1943,28 +1535,8 @@ impl NetFeedShared {
         out
     }
 
-    fn ticker_targets(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for c in &self.consumers {
-            if c.need_ticker {
-                let q = if c.ticker_syms.trim().is_empty() {
-                    "BTC,NVDA".to_string()
-                } else {
-                    c.ticker_syms.trim().to_string()
-                };
-                let norm = normalize_ticker_key(&q);
-                if !out.iter().any(|existing: &String| normalize_ticker_key(existing) == norm) {
-                    out.push(q);
-                }
-            }
-        }
-        out
-    }
-
     fn any_needed(&self) -> bool {
-        self.consumers
-            .iter()
-            .any(|c| !c.weather_cities.is_empty() || c.need_ticker)
+        self.consumers.iter().any(|c| !c.weather_cities.is_empty())
     }
 }
 
@@ -2058,8 +1630,8 @@ impl NetFeedWorker {
         &self,
         consumer: WorkerConsumer,
         weather_cities: &[String],
-        need_ticker: bool,
-        ticker_syms: &str,
+        _need_ticker: bool,
+        _ticker_syms: &str,
     ) {
         let mut norm_cities = Vec::new();
         for city in weather_cities {
@@ -2075,20 +1647,11 @@ impl NetFeedWorker {
                 norm_cities.push(q);
             }
         }
-        let q_tick = if ticker_syms.trim().is_empty() {
-            "BTC,NVDA".to_string()
-        } else {
-            ticker_syms.trim().to_string()
-        };
         let should_spawn = {
             let mut s = self.core.shared.0.lock().unwrap();
             let slot = &mut s.consumers[consumer.idx()];
-            let changed = slot.weather_cities != norm_cities
-                || slot.need_ticker != need_ticker
-                || (need_ticker && slot.ticker_syms != q_tick);
+            let changed = slot.weather_cities != norm_cities;
             slot.weather_cities = norm_cities;
-            slot.need_ticker = need_ticker;
-            slot.ticker_syms = if need_ticker { q_tick } else { String::new() };
             if changed {
                 self.core.shared.1.notify_one();
             }
@@ -2122,12 +1685,6 @@ impl NetFeedWorker {
         self.core.shared.1.notify_one();
     }
 
-    pub fn refresh_ticker(&self) {
-        let mut s = self.core.shared.0.lock().unwrap();
-        s.force_ticker = true;
-        self.core.shared.1.notify_one();
-    }
-
     pub fn weather(&self, city: &str) -> Option<WeatherData> {
         let key = if city.trim().is_empty() {
             "auto".to_string()
@@ -2138,25 +1695,11 @@ impl NetFeedWorker {
         s.weather.get(&key).cloned()
     }
 
-    pub fn tickers(&self, param: &str) -> Vec<TickerQuote> {
-        let key = normalize_ticker_key(param);
-        let s = self.core.shared.0.lock().unwrap();
-        s.tickers
-            .get(&key)
-            .map(|(_, q)| q.clone())
-            .unwrap_or_default()
-    }
-
     #[cfg(test)]
     fn is_consumer_active(&self, consumer: WorkerConsumer) -> bool {
         let s = self.core.shared.0.lock().unwrap();
-        let slot = &s.consumers[consumer.idx()];
-        !slot.weather_cities.is_empty() || slot.need_ticker
+        !s.consumers[consumer.idx()].weather_cities.is_empty()
     }
-}
-
-fn normalize_ticker_key(param: &str) -> String {
-    parse_ticker_symbols(param).join(",")
 }
 
 fn unix_now_secs() -> u64 {
@@ -2186,23 +1729,6 @@ fn net_cache_to_json(state: &NetFeedShared) -> Json {
         w_map.set(k.clone(), o);
     }
     root.set("weather", w_map);
-
-    let mut t_map = Json::object();
-    for (k, (epoch, quotes)) in &state.tickers {
-        let mut arr = Vec::with_capacity(quotes.len());
-        for q in quotes {
-            let mut qo = Json::object();
-            qo.set("symbol", q.symbol.clone())
-                .set("price", q.price)
-                .set("change_pct", q.change_pct)
-                .set("ok", q.ok);
-            arr.push(qo);
-        }
-        let mut entry = Json::object();
-        entry.set("epoch", *epoch as f64).set("quotes", arr);
-        t_map.set(k.clone(), entry);
-    }
-    root.set("tickers", t_map);
     root
 }
 
@@ -2233,28 +1759,6 @@ fn net_cache_from_json(doc: &Json, state: &mut NetFeedShared) {
             state.weather.insert(k.clone(), data);
         }
     }
-    if let Some(t_obj) = doc.get("tickers").and_then(Json::as_object) {
-        for (k, v) in t_obj {
-            let epoch = v.num_field("epoch").unwrap_or(0.0) as u64;
-            let mut quotes = Vec::new();
-            if let Some(arr) = v.get("quotes").and_then(Json::as_array) {
-                for qv in arr {
-                    let sym = qv.str_field("symbol").unwrap_or("").to_string();
-                    if !sym.is_empty() {
-                        quotes.push(TickerQuote {
-                            symbol: sym,
-                            price: qv.num_field("price").unwrap_or(0.0),
-                            change_pct: qv.num_field("change_pct").unwrap_or(0.0),
-                            ok: qv.bool_field("ok").unwrap_or(false),
-                        });
-                    }
-                }
-            }
-            if !quotes.is_empty() {
-                state.tickers.insert(k.clone(), (epoch, quotes));
-            }
-        }
-    }
 }
 
 fn load_net_cache(state: &mut NetFeedShared) {
@@ -2271,26 +1775,24 @@ fn load_net_cache(state: &mut NetFeedShared) {
     net_cache_from_json(&doc, state);
 }
 
-fn save_net_cache(state: &NetFeedShared) {
+fn save_net_cache_doc(root: &Json) {
     let Ok(dir) = paths::data_directory() else {
         return;
     };
-    let root = net_cache_to_json(state);
-    let _ = crate::fileio::write_json(&dir.join("widget-cache.json"), &root);
+    let _ = crate::fileio::write_json_relaxed(&dir.join("widget-cache.json"), root);
 }
 
 fn net_feed_loop(shared: Arc<(Mutex<NetFeedShared>, Condvar)>, gen: Arc<AtomicU64>) {
     let mut idle_since: Option<Instant> = None;
     loop {
-        let (weather_cities, force_w, ticker_lists, force_t) = {
+        let (weather_cities, force_w) = {
             let mut s = shared.0.lock().unwrap();
             if s.stop {
                 s.thread_running = false;
                 return;
             }
             let weather_cities = s.weather_targets();
-            let ticker_lists = s.ticker_targets();
-            if weather_cities.is_empty() && ticker_lists.is_empty() {
+            if weather_cities.is_empty() {
                 let wait = Duration::from_secs(30);
                 let started = *idle_since.get_or_insert_with(Instant::now);
                 let remaining = wait.saturating_sub(started.elapsed());
@@ -2308,23 +1810,14 @@ fn net_feed_loop(shared: Arc<(Mutex<NetFeedShared>, Condvar)>, gen: Arc<AtomicU6
             }
             idle_since = None;
             let now_s = unix_now_secs();
-            let w_stale = !weather_cities.is_empty()
-                && (s.force_weather
-                    || weather_cities.iter().any(|city| {
-                        let k = city.to_ascii_lowercase();
-                        s.weather
-                            .get(&k)
-                            .is_none_or(|w| now_s.saturating_sub(w.fetched_epoch_s) >= 1800)
-                    }));
-            let t_stale = !ticker_lists.is_empty()
-                && (s.force_ticker
-                    || ticker_lists.iter().any(|syms| {
-                        let k = normalize_ticker_key(syms);
-                        s.tickers
-                            .get(&k)
-                            .is_none_or(|(ep, _)| now_s.saturating_sub(*ep) >= 300)
-                    }));
-            if !w_stale && !t_stale {
+            let w_stale = s.force_weather
+                || weather_cities.iter().any(|city| {
+                    let k = city.to_ascii_lowercase();
+                    s.weather
+                        .get(&k)
+                        .is_none_or(|w| now_s.saturating_sub(w.fetched_epoch_s) >= 1800)
+                });
+            if !w_stale {
                 let (guard, _) = shared.1.wait_timeout(s, Duration::from_secs(60)).unwrap();
                 if guard.stop {
                     let mut g = guard;
@@ -2334,8 +1827,7 @@ fn net_feed_loop(shared: Arc<(Mutex<NetFeedShared>, Condvar)>, gen: Arc<AtomicU6
                 continue;
             }
             let fw = std::mem::take(&mut s.force_weather);
-            let ft = std::mem::take(&mut s.force_ticker);
-            (weather_cities, fw, ticker_lists, ft)
+            (weather_cities, fw)
         };
 
         let mut updated = false;
@@ -2352,29 +1844,12 @@ fn net_feed_loop(shared: Arc<(Mutex<NetFeedShared>, Condvar)>, gen: Arc<AtomicU6
                     .is_none_or(|w| now_s.saturating_sub(w.fetched_epoch_s) >= 1800);
             if should_fetch {
                 if let Ok(data) = fetch_open_meteo_weather(city) {
-                    let mut s = shared.0.lock().unwrap();
-                    s.weather.insert(key, data);
-                    save_net_cache(&s);
-                    updated = true;
-                }
-            }
-        }
-        for syms in &ticker_lists {
-            let key = normalize_ticker_key(syms);
-            let should_fetch = force_t
-                || shared
-                    .0
-                    .lock()
-                    .unwrap()
-                    .tickers
-                    .get(&key)
-                    .is_none_or(|(ep, _)| now_s.saturating_sub(*ep) >= 300);
-            if should_fetch {
-                let quotes = fetch_ticker_quotes(syms);
-                if quotes.iter().any(|q| q.ok) {
-                    let mut s = shared.0.lock().unwrap();
-                    s.tickers.insert(key, (now_s, quotes));
-                    save_net_cache(&s);
+                    let snapshot = {
+                        let mut s = shared.0.lock().unwrap();
+                        s.weather.insert(key, data);
+                        net_cache_to_json(&s)
+                    };
+                    save_net_cache_doc(&snapshot);
                     updated = true;
                 }
             }
@@ -2560,85 +2035,6 @@ fn fetch_open_meteo_weather(city_param: &str) -> Result<WeatherData> {
         lat: Some(lat),
         lon: Some(lon),
         fetched_epoch_s: unix_now_secs(),
-    })
-}
-
-fn fetch_ticker_quotes(param: &str) -> Vec<TickerQuote> {
-    let syms = parse_ticker_symbols(param);
-    let mut out = Vec::new();
-    for sym in syms {
-        let q = if let Some(cg_id) = is_known_crypto_symbol(&sym) {
-            fetch_binance_crypto(&sym)
-                .or_else(|_| fetch_coingecko_crypto(&sym, cg_id))
-                .unwrap_or_else(|_| TickerQuote {
-                    symbol: sym.clone(),
-                    ..Default::default()
-                })
-        } else {
-            fetch_yahoo_stock(&sym).unwrap_or_else(|_| TickerQuote {
-                symbol: sym.clone(),
-                ..Default::default()
-            })
-        };
-        out.push(q);
-    }
-    out
-}
-
-fn fetch_binance_crypto(sym: &str) -> Result<TickerQuote> {
-    let path = format!("/api/v3/ticker/24hr?symbol={}USDT", percent_encode_query(sym));
-    let doc = http_get_json("api.binance.com", &path)?;
-    let price = doc
-        .str_field("lastPrice")
-        .and_then(|s| s.parse::<f64>().ok())
-        .ok_or_else(|| Error::new("binance price"))?;
-    let chg = doc
-        .str_field("priceChangePercent")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    Ok(TickerQuote {
-        symbol: sym.to_string(),
-        price,
-        change_pct: chg,
-        ok: true,
-    })
-}
-
-fn fetch_coingecko_crypto(sym: &str, cg_id: &str) -> Result<TickerQuote> {
-    let path = format!("/api/v3/simple/price?ids={cg_id}&vs_currencies=usd&include_24hr_change=true");
-    let doc = http_get_json("api.coingecko.com", &path)?;
-    let inner = doc.get(cg_id).ok_or_else(|| Error::new("cg entry"))?;
-    let price = inner.num_field("usd").ok_or_else(|| Error::new("cg price"))?;
-    let chg = inner.num_field("usd_24h_change").unwrap_or(0.0);
-    Ok(TickerQuote {
-        symbol: sym.to_string(),
-        price,
-        change_pct: chg,
-        ok: true,
-    })
-}
-
-fn fetch_yahoo_stock(sym: &str) -> Result<TickerQuote> {
-    let path = format!("/v8/finance/chart/{}?interval=1d&range=2d", percent_encode_query(sym));
-    let doc = http_get_json("query1.finance.yahoo.com", &path)?;
-    let meta = doc
-        .get("chart")
-        .and_then(|c| c.array_field("result"))
-        .and_then(|a| a.first())
-        .and_then(|r| r.get("meta"))
-        .ok_or_else(|| Error::new("yahoo meta"))?;
-    let price = meta.num_field("regularMarketPrice").ok_or_else(|| Error::new("yahoo price"))?;
-    let prev = meta.num_field("chartPreviousClose").unwrap_or(price);
-    let chg = if prev > 0.0 {
-        ((price - prev) / prev) * 100.0
-    } else {
-        0.0
-    };
-    Ok(TickerQuote {
-        symbol: sym.to_string(),
-        price,
-        change_pct: chg,
-        ok: true,
     })
 }
 
@@ -3436,73 +2832,7 @@ impl AudioBeatEnvelope {
     }
 }
 
-// ---------------- WASAPI Loopback Audio Spectrum (`#25`, `#26`) ----------------
-
-pub const SPECTRUM_BANDS: usize = 32;
-
-pub struct AudioSpectrumWorker {
-    enabled: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-    active: Arc<AtomicBool>,
-    bands: Arc<Mutex<[f32; SPECTRUM_BANDS]>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Default for AudioSpectrumWorker {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AudioSpectrumWorker {
-    pub fn new() -> Self {
-        Self {
-            enabled: Arc::new(AtomicBool::new(false)),
-            stop: Arc::new(AtomicBool::new(false)),
-            active: Arc::new(AtomicBool::new(false)),
-            bands: Arc::new(Mutex::new([0.0; SPECTRUM_BANDS])),
-            thread: None,
-        }
-    }
-
-    pub fn set_enabled(&mut self, enable: bool) {
-        self.enabled.store(enable, Ordering::Release);
-        if enable && self.thread.is_none() {
-            self.stop.store(false, Ordering::Release);
-            let en = self.enabled.clone();
-            let st = self.stop.clone();
-            let act = self.active.clone();
-            let bnd = self.bands.clone();
-            self.thread = Some(
-                std::thread::Builder::new()
-                    .name("krack-wasapi-fft".into())
-                    .spawn(move || wasapi_loop(en, st, act, bnd))
-                    .expect("spawn wasapi spectrum"),
-            );
-        } else if !enable && self.thread.is_some() {
-            self.stop.store(true, Ordering::Release);
-            if let Some(h) = self.thread.take() {
-                let _ = h.join();
-            }
-            self.active.store(false, Ordering::Release);
-            *self.bands.lock().unwrap() = [0.0; SPECTRUM_BANDS];
-        }
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-    }
-
-    pub fn bands(&self) -> [f32; SPECTRUM_BANDS] {
-        *self.bands.lock().unwrap()
-    }
-}
-
-impl Drop for AudioSpectrumWorker {
-    fn drop(&mut self) {
-        self.set_enabled(false);
-    }
-}
+// ---------------- Windows GSMTC Media Session Worker (`#27`) ----------------
 
 struct MtaComGuard(bool);
 impl MtaComGuard {
@@ -3519,307 +2849,12 @@ impl Drop for MtaComGuard {
     }
 }
 
-fn wasapi_loop(
-    enabled: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-    active: Arc<AtomicBool>,
-    bands_out: Arc<Mutex<[f32; SPECTRUM_BANDS]>>,
-) {
-    let _com = MtaComGuard::enter();
-    let mut ring = [0.0f32; 512];
-    let mut ring_pos = 0usize;
-    let mut smoothed = [0.0f32; SPECTRUM_BANDS];
-
-    while !stop.load(Ordering::Acquire) {
-        if !enabled.load(Ordering::Acquire) {
-            active.store(false, Ordering::Release);
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        let session_res = run_wasapi_capture_session(
-            &enabled,
-            &stop,
-            &active,
-            &bands_out,
-            &mut ring,
-            &mut ring_pos,
-            &mut smoothed,
-        );
-        active.store(false, Ordering::Release);
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        if session_res.is_err() {
-            std::thread::sleep(Duration::from_millis(600));
-        } else {
-            std::thread::sleep(Duration::from_millis(120));
-        }
-    }
-}
-
 fn read_endpoint_id(device: &windows::Win32::Media::Audio::IMMDevice) -> Option<String> {
     let pwstr = unsafe { device.GetId() }.ok()?;
     let id = unsafe { pwstr.to_string() }.ok();
     unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
     id
 }
-
-fn run_wasapi_capture_session(
-    enabled: &AtomicBool,
-    stop: &AtomicBool,
-    active: &AtomicBool,
-    bands_out: &Mutex<[f32; SPECTRUM_BANDS]>,
-    ring: &mut [f32; 512],
-    ring_pos: &mut usize,
-    smoothed: &mut [f32; SPECTRUM_BANDS],
-) -> Result<()> {
-    let enum_obj: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|_| Error::new("MMDeviceEnumerator"))?;
-    let device = unsafe { enum_obj.GetDefaultAudioEndpoint(eRender, eConsole) }
-        .map_err(|_| Error::new("GetDefaultAudioEndpoint"))?;
-    let endpoint_id = read_endpoint_id(&device);
-    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|_| Error::new("Activate IAudioClient"))?;
-
-    let fmt_ptr = unsafe { client.GetMixFormat() }.map_err(|_| Error::new("GetMixFormat"))?;
-    struct MixFmtGuard(*mut WAVEFORMATEX);
-    impl Drop for MixFmtGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { CoTaskMemFree(Some(self.0.cast())) };
-            }
-        }
-    }
-    let _fmt_guard = MixFmtGuard(fmt_ptr);
-    let wf = unsafe { *fmt_ptr };
-    let channels = wf.nChannels.max(1) as usize;
-    let bits = wf.wBitsPerSample;
-    let is_float = if wf.wFormatTag == 3 {
-        true
-    } else if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 {
-        let ext = unsafe { *(fmt_ptr as *const WAVEFORMATEXTENSIBLE) };
-        // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
-        ext.SubFormat.data1 == 3
-    } else {
-        false
-    };
-
-    unsafe {
-        client
-            .Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                400_000, // 40ms
-                0,
-                fmt_ptr,
-                None,
-            )
-            .map_err(|_| Error::new("IAudioClient::Initialize"))?;
-    }
-    let capture: IAudioCaptureClient =
-        unsafe { client.GetService() }.map_err(|_| Error::new("GetService IAudioCaptureClient"))?;
-    unsafe { client.Start() }.map_err(|_| Error::new("IAudioClient::Start"))?;
-
-    let mut last_sound: Option<Instant> = None;
-    let mut last_fft = Instant::now();
-    let mut last_endpoint_check = Instant::now();
-
-    while !stop.load(Ordering::Acquire) && enabled.load(Ordering::Acquire) {
-        let mut pkt_frames = unsafe { capture.GetNextPacketSize() }
-            .map_err(|_| Error::new("GetNextPacketSize failed"))?;
-        let mut had_signal = false;
-
-        while pkt_frames > 0 {
-            let mut data: *mut u8 = std::ptr::null_mut();
-            let mut num_frames = 0u32;
-            let mut flags = 0u32;
-            let hr = unsafe {
-                capture.GetBuffer(&mut data, &mut num_frames, &mut flags, None, None)
-            };
-            if hr.is_err() {
-                return Err(Error::new("GetBuffer failed"));
-            }
-            let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data.is_null();
-            if !silent && num_frames > 0 {
-                let mut peak = 0.0f32;
-                let n = num_frames as usize;
-                if is_float && bits == 32 {
-                    let samples =
-                        unsafe { std::slice::from_raw_parts(data as *const f32, n * channels) };
-                    for frame in samples.chunks_exact(channels) {
-                        let mono: f32 = frame.iter().copied().sum::<f32>() / (channels as f32);
-                        peak = peak.max(mono.abs());
-                        ring[*ring_pos] = mono;
-                        *ring_pos = (*ring_pos + 1) & 511;
-                    }
-                } else if !is_float && bits == 32 {
-                    let samples =
-                        unsafe { std::slice::from_raw_parts(data as *const i32, n * channels) };
-                    for frame in samples.chunks_exact(channels) {
-                        let mono: f32 = frame
-                            .iter()
-                            .map(|&s| (s as f32) / 2_147_483_648.0)
-                            .sum::<f32>()
-                            / (channels as f32);
-                        peak = peak.max(mono.abs());
-                        ring[*ring_pos] = mono;
-                        *ring_pos = (*ring_pos + 1) & 511;
-                    }
-                } else if !is_float && bits == 24 {
-                    let bytes =
-                        unsafe { std::slice::from_raw_parts(data, n * channels * 3) };
-                    for frame in bytes.chunks_exact(channels * 3) {
-                        let mut sum = 0.0f32;
-                        for s in frame.chunks_exact(3) {
-                            let v = ((i32::from(s[0]))
-                                | (i32::from(s[1]) << 8)
-                                | (i32::from(s[2] as i8) << 16))
-                                as f32;
-                            sum += v / 8_388_608.0;
-                        }
-                        let mono = sum / (channels as f32);
-                        peak = peak.max(mono.abs());
-                        ring[*ring_pos] = mono;
-                        *ring_pos = (*ring_pos + 1) & 511;
-                    }
-                } else if bits == 16 {
-                    let samples =
-                        unsafe { std::slice::from_raw_parts(data as *const i16, n * channels) };
-                    for frame in samples.chunks_exact(channels) {
-                        let mono: f32 = frame
-                            .iter()
-                            .map(|&s| f32::from(s) / 32768.0)
-                            .sum::<f32>()
-                            / (channels as f32);
-                        peak = peak.max(mono.abs());
-                        ring[*ring_pos] = mono;
-                        *ring_pos = (*ring_pos + 1) & 511;
-                    }
-                }
-                if peak >= 0.0012 {
-                    had_signal = true;
-                }
-            }
-            unsafe { capture.ReleaseBuffer(num_frames) }
-                .map_err(|_| Error::new("ReleaseBuffer failed"))?;
-            pkt_frames = unsafe { capture.GetNextPacketSize() }
-                .map_err(|_| Error::new("GetNextPacketSize failed"))?;
-        }
-
-        if had_signal {
-            last_sound = Some(Instant::now());
-            active.store(true, Ordering::Release);
-        }
-
-        let is_now_active =
-            last_sound.is_some_and(|t| t.elapsed() < Duration::from_millis(1200));
-        if is_now_active {
-            if last_fft.elapsed() >= Duration::from_millis(28) {
-                last_fft = Instant::now();
-                compute_32_bands(ring, *ring_pos, smoothed);
-                *bands_out.lock().unwrap() = *smoothed;
-            }
-            std::thread::sleep(Duration::from_millis(22));
-        } else {
-            if active.load(Ordering::Acquire) {
-                active.store(false, Ordering::Release);
-                *smoothed = [0.0; SPECTRUM_BANDS];
-                *bands_out.lock().unwrap() = [0.0; SPECTRUM_BANDS];
-            }
-            if last_endpoint_check.elapsed() >= Duration::from_millis(1500) {
-                last_endpoint_check = Instant::now();
-                if let Ok(cur_dev) = unsafe { enum_obj.GetDefaultAudioEndpoint(eRender, eConsole) }
-                {
-                    let cur_id = read_endpoint_id(&cur_dev);
-                    if cur_id != endpoint_id {
-                        let _ = unsafe { client.Stop() };
-                        return Ok(());
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(65));
-        }
-    }
-    let _ = unsafe { client.Stop() };
-    Ok(())
-}
-
-fn compute_32_bands(ring: &[f32; 512], pos: usize, smoothed: &mut [f32; SPECTRUM_BANDS]) {
-    const N: usize = 512;
-    let mut re = [0.0f32; N];
-    let mut im = [0.0f32; N];
-    for i in 0..N {
-        let sample = ring[(pos + i) & (N - 1)];
-        // Hann window
-        let win = 0.5 * (1.0 - (2.0 * PI * (i as f32) / ((N - 1) as f32)).cos());
-        re[i] = sample * win;
-    }
-
-    // In-place radix-2 Cooley-Tukey FFT
-    let mut j = 0usize;
-    for i in 1..N {
-        let mut bit = N >> 1;
-        while (j & bit) != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-        }
-    }
-    let mut len = 2usize;
-    while len <= N {
-        let half = len >> 1;
-        let ang = -2.0 * PI / (len as f32);
-        let wlen_re = ang.cos();
-        let wlen_im = ang.sin();
-        let mut i = 0usize;
-        while i < N {
-            let mut w_re = 1.0f32;
-            let mut w_im = 0.0f32;
-            for k in 0..half {
-                let u_re = re[i + k];
-                let u_im = im[i + k];
-                let t_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
-                let t_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
-                re[i + k] = u_re + t_re;
-                im[i + k] = u_im + t_im;
-                re[i + k + half] = u_re - t_re;
-                im[i + k + half] = u_im - t_im;
-                let next_re = w_re * wlen_re - w_im * wlen_im;
-                w_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = next_re;
-            }
-            i += len;
-        }
-        len <<= 1;
-    }
-
-    // Group 256 bins into 32 log-spaced bands
-    for b in 0..SPECTRUM_BANDS {
-        let f0 = ((b as f32) / (SPECTRUM_BANDS as f32)).powf(1.85) * 180.0;
-        let f1 = (((b + 1) as f32) / (SPECTRUM_BANDS as f32)).powf(1.85) * 180.0;
-        let lo = (f0 as usize).clamp(1, 250);
-        let hi = ((f1.ceil() as usize).max(lo + 1)).min(255);
-        let mut sum = 0.0f32;
-        for bin in lo..hi {
-            sum += (re[bin] * re[bin] + im[bin] * im[bin]).sqrt();
-        }
-        let mag = sum / ((hi - lo) as f32);
-        let db = (20.0 * (mag / 32.0 + 1e-5).log10() + 44.0) / 36.0;
-        let norm = db.clamp(0.0, 1.0);
-        let target = if norm > smoothed[b] {
-            smoothed[b] * 0.35 + norm * 0.65
-        } else {
-            smoothed[b] * 0.78 + norm * 0.22
-        };
-        smoothed[b] = target;
-    }
-}
-
-// ---------------- Windows GSMTC Media Session Worker (`#27`) ----------------
 
 #[derive(Clone, Debug)]
 pub struct AlbumArtThumb {
@@ -4613,366 +3648,19 @@ fn media_session_loop(shared: Arc<(Mutex<MediaShared>, Condvar)>, gen: Arc<Atomi
 
 // ---------------- Spotlight Search & App Indexer (`#20`) ----------------
 
-#[derive(Clone, Debug)]
-pub struct SpotlightResult {
-    pub title: String,
-    pub subtitle: String,
-    pub target: String,
-    pub is_math: bool,
-}
-
-#[derive(Default)]
-pub struct SpotlightProvider {
-    apps: Vec<(String, String)>,
-    indexed: bool,
-}
-
-impl SpotlightProvider {
-    pub fn ensure_indexed(&mut self) {
-        if self.indexed {
-            return;
-        }
-        self.indexed = true;
-        let mut seen = HashSet::new();
-        for env_key in ["ProgramData", "APPDATA"] {
-            if let Ok(base) = std::env::var(env_key) {
-                let root = PathBuf::from(base)
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs");
-                collect_shortcuts_recursive(&root, 0, &mut self.apps, &mut seen);
-            }
-        }
-        // Built-in core tools
-        for (name, target) in [
-            ("File Explorer", "explorer.exe"),
-            ("Windows Terminal", "wt.exe"),
-            ("Task Manager", "taskmgr.exe"),
-            ("Windows Settings", "ms-settings:"),
-            ("Notepad", "notepad.exe"),
-            ("Calculator", "calc.exe"),
-            ("Control Panel", "control.exe"),
-        ] {
-            let key = name.to_ascii_lowercase();
-            if seen.insert(key) {
-                self.apps.push((name.into(), target.into()));
-            }
-        }
-        self.apps.sort_by(|a, b| a.0.cmp(&b.0));
-    }
-
-    pub fn query(&mut self, raw: &str) -> Vec<SpotlightResult> {
-        let q = raw.trim();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let mut results = Vec::new();
-
-        if let Some(val) = eval_spotlight_math(q) {
-            let formatted = format_math_result(val);
-            results.push(SpotlightResult {
-                title: format!("= {formatted}"),
-                subtitle: "Calculator result".into(),
-                target: format!("math:{formatted}"),
-                is_math: true,
-            });
-        }
-
-        let ql = q.to_ascii_lowercase();
-        if ql.starts_with("http://") || ql.starts_with("https://") || Path::new(q).exists() {
-            results.push(SpotlightResult {
-                title: q.to_string(),
-                subtitle: if Path::new(q).exists() {
-                    "Open local path"
-                } else {
-                    "Open URL in browser"
-                }
-                .into(),
-                target: q.to_string(),
-                is_math: false,
-            });
-        }
-
-        self.ensure_indexed();
-        let mut prefix_matches = Vec::new();
-        let mut contains_matches = Vec::new();
-        for (name, path) in &self.apps {
-            let nl = name.to_ascii_lowercase();
-            if nl.starts_with(&ql) {
-                prefix_matches.push((name, path));
-            } else if nl.contains(&ql) {
-                contains_matches.push((name, path));
-            }
-        }
-        for (name, path) in prefix_matches.into_iter().chain(contains_matches) {
-            if results.len() >= 4 {
-                break;
-            }
-            results.push(SpotlightResult {
-                title: name.clone(),
-                subtitle: "Application".into(),
-                target: path.clone(),
-                is_math: false,
-            });
-        }
-
-        if results.len() < 5 {
-            results.push(SpotlightResult {
-                title: format!("Search Web: {q}"),
-                subtitle: "Open in default browser".into(),
-                target: format!("https://www.google.com/search?q={}", percent_encode_query(q)),
-                is_math: false,
-            });
-        }
-        results
-    }
-
-    pub fn execute(owner: HWND, res: &SpotlightResult) {
-        if res.is_math {
-            return;
-        }
-        let t = res.target.trim();
-        if t == "wt.exe" {
-            let exe = terminal_exe_path();
-            let _ = shell_open(owner, "open", &exe, "");
-            return;
-        }
-        if t.starts_with("http://") || t.starts_with("https://") {
-            if let Some(browser) = default_browser_exe() {
-                if shell_open(owner, "open", &browser, t).is_ok() {
-                    return;
-                }
-            }
-        }
-        let _ = shell_open(owner, "open", t, "");
-    }
-}
-
-fn collect_shortcuts_recursive(
-    dir: &Path,
-    depth: u8,
-    out: &mut Vec<(String, String)>,
-    seen: &mut HashSet<String>,
-) {
-    if depth > 4 || out.len() >= 400 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_shortcuts_recursive(&p, depth + 1, out, seen);
-        } else if p
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe"))
-        {
-            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let lower = stem.to_ascii_lowercase();
-            if lower.contains("uninstall") || lower.contains("readme") || lower.contains("help") {
-                continue;
-            }
-            if seen.insert(lower) {
-                out.push((stem.to_string(), p.to_string_lossy().to_string()));
-            }
-        }
-    }
-}
-
-// ---------------- Polaroid Photo Frame Cache (`#18`) ----------------
-
-struct PhotoEntry {
-    paths: Vec<PathBuf>,
-    idx: usize,
-    still: Option<Arc<Still>>,
-}
-
-#[derive(Default)]
-pub struct PhotoFrameCache {
-    entries: HashMap<String, PhotoEntry>,
-}
-
-impl PhotoFrameCache {
-    pub fn release_stills(&mut self) {
-        for entry in self.entries.values_mut() {
-            entry.still = None;
-        }
-    }
-
-    pub fn get_photo(&mut self, param: &str, fallback_poster: &str, advance_step: bool) -> (String, Option<Arc<Still>>) {
-        let source = if !param.trim().is_empty() {
-            param.trim().to_string()
-        } else if !fallback_poster.trim().is_empty() {
-            fallback_poster.trim().to_string()
-        } else {
-            return ("Add Photo Path".into(), None);
-        };
-
-        if !self.entries.contains_key(&source) && self.entries.len() >= 2 {
-            if let Some(evict) = self.entries.keys().next().cloned() {
-                self.entries.remove(&evict);
-            }
-        }
-        let entry = self.entries.entry(source.clone()).or_insert_with(|| PhotoEntry {
-            paths: collect_photo_paths(Path::new(&source)),
-            idx: 0,
-            still: None,
-        });
-        if entry.paths.is_empty() {
-            entry.paths = collect_photo_paths(Path::new(&source));
-            entry.idx = 0;
-            entry.still = None;
-        }
-        if entry.paths.is_empty() {
-            return ("No Photo Found".into(), None);
-        }
-        if advance_step && entry.paths.len() > 1 {
-            entry.idx = (entry.idx + 1) % entry.paths.len();
-            entry.still = None;
-        }
-        if entry.still.is_none() {
-            let path = &entry.paths[entry.idx];
-            if let Ok(mut still) = imaging::read_still(path, 320, 240) {
-                premultiply_still_inplace(&mut still);
-                entry.still = Some(Arc::new(still));
-            }
-        }
-        let is_fallback = param.trim().is_empty();
-        let raw_stem = entry.paths[entry.idx]
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Memories");
-        let caption = clean_photo_caption(raw_stem, is_fallback);
-        (caption, entry.still.clone())
-    }
-}
-
-fn clean_photo_caption(stem: &str, is_fallback: bool) -> String {
-    let trimmed = stem.trim();
-    if is_fallback
-        || trimmed.starts_with("poster-")
-        || trimmed.starts_with("thumb-")
-        || (trimmed.contains('{') && trimmed.contains('}'))
-    {
-        return "Active Wallpaper".into();
-    }
-    let normalized = trimmed
-        .replace(['_', '-'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if normalized.is_empty() {
-        return "Memories".into();
-    }
-    let mut out = String::new();
-    for ch in normalized.chars().take(28) {
-        out.push(ch);
-    }
-    out
-}
-
-fn collect_photo_paths(p: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if p.is_file() {
-        out.push(p.to_path_buf());
-    } else if p.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(p) {
-            for e in rd.flatten() {
-                let fp = e.path();
-                if fp.is_file()
-                    && fp.extension().and_then(|x| x.to_str()).is_some_and(|ext| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "bmp" | "webp"
-                        )
-                    })
-                {
-                    out.push(fp);
-                    if out.len() >= 64 {
-                        break;
-                    }
-                }
-            }
-        }
-        out.sort();
-    }
-    out
-}
-
-fn premultiply_still_inplace(still: &mut Still) {
-    if still.premultiplied {
-        return;
-    }
-    for px in still.pixels.chunks_exact_mut(4) {
-        let a = u16::from(px[3]);
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if a < 255 {
-            px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
-            px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
-            px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
-        }
-    }
-    still.premultiplied = true;
-}
-
-pub fn launch_dock_target(_label: &str, target: &str, owner: HWND) {
-    let _ = shell_open(owner, "open", target.trim(), "");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn drives_display_specs_and_power_read_live_hardware() {
+    fn drives_and_power_read_live_hardware() {
         let drives = scan_fixed_drives("");
         assert!(!drives.is_empty(), "Expected at least C: fixed drive");
         assert!(drives.iter().any(|d| d.letter == "C:" && d.total_gb > 0));
-
-        let disp = read_primary_display_mode();
-        assert!(disp.width >= 640 && disp.height >= 480 && disp.hz >= 30);
-
-        let mut tel = SystemTelemetry::new();
-        let specs = read_hardware_specs(&mut tel);
-        assert!(!specs.cpu_name.is_empty());
-        assert!(specs.cores >= 1 && specs.threads >= specs.cores);
-        assert!(specs.ram_total_gb > 1.0);
         assert!(system_uptime_secs() > 0);
 
         let pwr = read_power_snapshot(false);
         assert!(pwr.battery_pct <= 100);
-    }
-
-    #[test]
-    fn spotlight_indexes_and_evaluates_math() {
-        let mut sp = SpotlightProvider::default();
-        let res = sp.query("=24*365");
-        assert!(!res.is_empty());
-        assert_eq!(res[0].title, "= 8760");
-        assert!(res[0].is_math);
-
-        let apps = sp.query("notepad");
-        assert!(apps.iter().any(|r| r.title.to_ascii_lowercase().contains("notepad")));
-    }
-
-    #[test]
-    fn fft_32_bands_produces_bounded_output() {
-        let mut ring = [0.0f32; 512];
-        for (i, s) in ring.iter_mut().enumerate() {
-            *s = (2.0 * PI * 16.0 * (i as f32) / 512.0).sin() * 0.5;
-        }
-        let mut smoothed = [0.0f32; SPECTRUM_BANDS];
-        compute_32_bands(&ring, 0, &mut smoothed);
-        assert!(smoothed.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!(smoothed.iter().any(|&v| v > 0.25));
     }
 
     #[test]
@@ -5358,7 +4046,7 @@ mod tests {
         net_clone.configure_for(WorkerConsumer::TopBar, false, "", false, "");
         assert!(!net.is_consumer_active(WorkerConsumer::TopBar));
 
-        // Verify disk cache JSON round-trips both weather and tickers.
+        // Verify disk cache JSON round-trips weather.
         let mut s = NetFeedShared::default();
         s.weather.insert(
             "tokyo".into(),
@@ -5374,29 +4062,12 @@ mod tests {
                 fetched_epoch_s: 123456,
             },
         );
-        s.tickers.insert(
-            "BTC,NVDA".into(),
-            (
-                123456,
-                vec![TickerQuote {
-                    symbol: "BTC".into(),
-                    price: 95000.0,
-                    change_pct: 2.5,
-                    ok: true,
-                }],
-            ),
-        );
         let doc = net_cache_to_json(&s);
         let mut restored = NetFeedShared::default();
         net_cache_from_json(&doc, &mut restored);
         assert_eq!(restored.weather.get("tokyo").unwrap().city, "Tokyo");
         assert_eq!(restored.weather.get("tokyo").unwrap().lat, Some(35.6762));
         assert_eq!(restored.weather.get("tokyo").unwrap().lon, Some(139.6503));
-        let (ep, quotes) = restored.tickers.get("BTC,NVDA").unwrap();
-        assert_eq!(*ep, 123456);
-        assert_eq!(quotes.len(), 1);
-        assert_eq!(quotes[0].symbol, "BTC");
-        assert!(quotes[0].ok);
     }
 
     #[test]

@@ -1,8 +1,6 @@
-//! Obsidian Atelier 4.0 — Frameless Studio Edition renderer.
-//! Strict monochrome UI chrome (`R == G == B` for all `PALETTE` entries),
-//! zero unnecessary boxes around words/controls, and photorealistic live previews for
-//! Taskbar, Start Menu, Dynamic Island, Lock Screen, App Wheel (real shell
-//! icons), and Desktop Widgets.
+//! Dark monochrome Frameless Studio renderer (`#000000` rail, `#0A0A0A` canvas,
+//! crisp vector previews for Taskbar, Start Menu, Panels, Explorer, Dynamic Island,
+//! and Desktop Widgets).
 
 use crate::canvas::Canvas;
 use crate::layout::{

@@ -3,11 +3,9 @@
 
 use crate::imaging::Still;
 use crate::strings::to_wide;
-use krack_core::Result;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
@@ -18,10 +16,10 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHGetImageList, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
+    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX,
+    SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 fn system_root() -> String {
     std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())
@@ -307,37 +305,6 @@ pub fn extract_shell_icon(path: &str) -> Option<Still> {
         return hicon_to_still(scoped.0);
     }
     None
-}
-
-pub(crate) fn shell_open(owner: HWND, verb: &str, target: &str, args: &str) -> Result<()> {
-    let verb_w = to_wide(verb);
-    let target_w = to_wide(target);
-    let args_w = (!args.is_empty()).then(|| to_wide(args));
-    let dir_owned = std::path::Path::new(target)
-        .parent()
-        .filter(|p| p.is_dir())
-        .map(|p| to_wide(&p.to_string_lossy()));
-    let res = unsafe {
-        ShellExecuteW(
-            if owner.0.is_null() { None } else { Some(owner) },
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(target_w.as_ptr()),
-            args_w
-                .as_ref()
-                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-            dir_owned
-                .as_ref()
-                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-            SW_SHOWNORMAL,
-        )
-    };
-    if res.0 as isize <= 32 {
-        return Err(krack_core::Error::new(format!(
-            "Launch '{target}' failed ({})",
-            res.0 as isize
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

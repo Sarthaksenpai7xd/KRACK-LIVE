@@ -646,29 +646,19 @@ impl DesktopWidgetsController {
             "",
         );
 
-        if let Some(proc_w) = settings
-            .widgets
-            .iter()
-            .find(|w| w.enabled && w.kind == "process_monitor")
-        {
-            let sort_ram = self
-                .pending_params
-                .get(&proc_w.uid)
-                .map(String::as_str)
-                .unwrap_or(&proc_w.param)
-                .trim()
-                .eq_ignore_ascii_case("ram");
-            let _ = self.v4_proc_mon.sample(sort_ram);
+        if active_kinds.contains("process_monitor") {
+            let _ = self.v4_proc_mon.sample(false);
         }
         if active_kinds.contains("cpu_core_grid") {
             let _ = self.v4_cpu_cores.sample();
         }
-        let gh_user = settings
+        let gh_users: Vec<&str> = settings
             .widgets
             .iter()
-            .find(|w| w.enabled && w.kind == "github_heatmap")
-            .map(|w| w.param.as_str());
-        self.v4_ext_net.configure(gh_user);
+            .filter(|w| w.enabled && w.kind == "github_heatmap")
+            .map(|w| w.param.as_str())
+            .collect();
+        self.v4_ext_net.configure_users(&gh_users);
 
         // Poll only the hardware sensors needed by active widgets (shared SystemTelemetry)
         let need_cpu = active_kinds
@@ -725,17 +715,6 @@ impl DesktopWidgetsController {
         let net_info = telemetry.net_adapter_info();
         let ping_ms = self.ping_worker.last_ms();
         let media_info = self.media_worker.info();
-        let weather_sample = active_kinds
-            .contains("weather_card")
-            .then(|| self.net_feed.weather(
-                settings
-                    .widgets
-                    .iter()
-                    .find(|w| w.enabled && w.kind == "weather_card")
-                    .map(|w| w.param.as_str())
-                    .unwrap_or("auto"),
-            ))
-            .flatten();
         let need_battery_gate = settings
             .widgets
             .iter()
@@ -745,12 +724,6 @@ impl DesktopWidgetsController {
             pwr.has_battery && !pwr.ac_online
         } else {
             false
-        };
-
-        let github_cells = if active_kinds.contains("github_heatmap") {
-            self.v4_ext_net.github_cells()
-        } else {
-            Vec::new()
         };
 
         let existing_hwnds: HashSet<isize> =
@@ -864,10 +837,18 @@ impl DesktopWidgetsController {
             let hw_ref = self.hw_specs.as_ref();
             let empty_hw = HardwareSpecs::default();
             let row_weather = if eff_inst.kind == "weather_card" {
-                self.net_feed.weather(&eff_inst.param).or_else(|| weather_sample.clone())
+                self.net_feed.weather(&eff_inst.param)
             } else {
                 None
             };
+            let row_github_cells = if eff_inst.kind == "github_heatmap" {
+                self.v4_ext_net.github_cells_for(&eff_inst.param)
+            } else {
+                Vec::new()
+            };
+            let row_processes = self
+                .v4_proc_mon
+                .entries_for(eff_inst.param.trim().eq_ignore_ascii_case("ram"));
 
             let rdata = WidgetRenderData {
                 year: i32::from(lt.wYear),
@@ -894,8 +875,8 @@ impl DesktopWidgetsController {
                 is_dragging: win.drag_start.is_some_and(|d| d.dragging),
                 effective_locked,
                 hover_pt: win.hover_pt,
-                processes: &self.v4_proc_mon.entries,
-                github_cells: &github_cells,
+                processes: row_processes,
+                github_cells: &row_github_cells,
                 cpu_cores: &self.v4_cpu_cores.cores_pct,
                 scale_hud_pct: hud_pct,
             };

@@ -35,10 +35,11 @@ pub struct ProcessMonitor {
     prev_times: HashMap<u32, u64>,
     last_sample: Option<Instant>,
     pub entries: Vec<ProcessEntry>,
+    pub entries_ram: Vec<ProcessEntry>,
 }
 
 impl ProcessMonitor {
-    pub fn sample(&mut self, sort_by_ram: bool) -> &[ProcessEntry] {
+    pub fn sample(&mut self, _sort_by_ram: bool) -> &[ProcessEntry] {
         let now = Instant::now();
         let dt_ms = self
             .last_sample
@@ -117,18 +118,27 @@ impl ProcessMonitor {
             }
         }
         self.prev_times = next_times;
-        if sort_by_ram {
-            rows.sort_by_key(|a| std::cmp::Reverse(a.ram_mb));
-        } else {
-            rows.sort_by(|a, b| {
-                b.cpu_pct
-                    .total_cmp(&a.cpu_pct)
-                    .then_with(|| b.ram_mb.cmp(&a.ram_mb))
-            });
-        }
+        let mut ram_rows = rows.clone();
+        ram_rows.sort_by_key(|a| std::cmp::Reverse(a.ram_mb));
+        ram_rows.truncate(4);
+        self.entries_ram = ram_rows;
+
+        rows.sort_by(|a, b| {
+            b.cpu_pct
+                .total_cmp(&a.cpu_pct)
+                .then_with(|| b.ram_mb.cmp(&a.ram_mb))
+        });
         rows.truncate(4);
         self.entries = rows;
         &self.entries
+    }
+
+    pub fn entries_for(&self, sort_by_ram: bool) -> &[ProcessEntry] {
+        if sort_by_ram {
+            &self.entries_ram
+        } else {
+            &self.entries
+        }
     }
 }
 
@@ -207,11 +217,9 @@ impl CpuCoreGridProvider {
 
 #[derive(Default)]
 struct ExtNetShared {
-    need_github: bool,
-    github_user: String,
-    github_cells: Vec<u8>,
-    github_fetched_at: Option<Instant>,
-    github_fetched_user: String,
+    github_users: Vec<String>,
+    github_cells_map: HashMap<String, Vec<u8>>,
+    github_fetched_at: HashMap<String, Instant>,
     force_github: bool,
     stop: bool,
 }
@@ -236,37 +244,33 @@ impl ExtendedNetWorker {
     }
 
     pub fn configure(&mut self, github_user: Option<&str>) {
-        let mut spawn = false;
-        {
-            let mut g = self.shared.0.lock().unwrap();
-            let mut changed = false;
-            if let Some(u) = github_user {
-                let u_clean = normalize_github_username(u);
-                if u_clean.is_empty() {
-                    g.need_github = false;
-                    g.github_user.clear();
-                    g.github_cells.clear();
-                    g.github_fetched_user.clear();
-                    g.github_fetched_at = None;
-                } else {
-                    g.need_github = true;
-                    spawn = true;
-                    if g.github_user != u_clean {
-                        g.github_user = u_clean;
-                        g.github_cells.clear();
-                        g.github_fetched_user.clear();
-                        g.github_fetched_at = None;
-                        changed = true;
-                    }
-                }
-            } else {
-                g.need_github = false;
+        if let Some(u) = github_user {
+            self.configure_users(&[u]);
+        } else {
+            self.configure_users(&[]);
+        }
+    }
+
+    pub fn configure_users(&mut self, users: &[&str]) {
+        let mut norm_users = Vec::new();
+        for u in users {
+            let u_clean = normalize_github_username(u);
+            if !u_clean.is_empty() && !norm_users.contains(&u_clean) {
+                norm_users.push(u_clean);
             }
+        }
+        let spawn = {
+            let mut g = self.shared.0.lock().unwrap();
+            let changed = g.github_users != norm_users;
+            g.github_users = norm_users.clone();
+            g.github_cells_map.retain(|k, _| norm_users.contains(k));
+            g.github_fetched_at.retain(|k, _| norm_users.contains(k));
             g.stop = false;
             if changed {
                 self.shared.1.notify_one();
             }
-        }
+            !g.github_users.is_empty()
+        };
         if spawn && self.thread.is_none() {
             let sh = self.shared.clone();
             self.thread = std::thread::Builder::new()
@@ -282,8 +286,19 @@ impl ExtendedNetWorker {
         self.shared.1.notify_one();
     }
 
-    pub fn github_cells(&self) -> Vec<u8> {
-        self.shared.0.lock().unwrap().github_cells.clone()
+    pub fn github_cells_for(&self, user: &str) -> Vec<u8> {
+        let u_clean = normalize_github_username(user);
+        if u_clean.is_empty() {
+            return Vec::new();
+        }
+        self.shared
+            .0
+            .lock()
+            .unwrap()
+            .github_cells_map
+            .get(&u_clean)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -307,13 +322,20 @@ fn ext_net_loop(shared: Arc<(Mutex<ExtNetShared>, Condvar)>) {
             if g.stop {
                 break;
             }
-            let gh_stale = g.force_github
-                || g.github_fetched_user != g.github_user
-                || g.github_fetched_at
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(1800));
-            if g.need_github && !g.github_user.is_empty() && gh_stale {
+            let force = g.force_github;
+            let next_user = g
+                .github_users
+                .iter()
+                .find(|u| {
+                    force
+                        || g.github_fetched_at
+                            .get(*u)
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1800))
+                })
+                .cloned();
+            if let Some(u) = next_user {
                 g.force_github = false;
-                g.github_user.clone()
+                u
             } else {
                 let _ = shared.1.wait_timeout(g, Duration::from_secs(15));
                 continue;
@@ -325,11 +347,10 @@ fn ext_net_loop(shared: Arc<(Mutex<ExtNetShared>, Condvar)>) {
             .map(|bytes| parse_github_contribution_levels(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default();
         let mut g = shared.0.lock().unwrap();
-        if !cells.is_empty() && g.github_user == gh_user {
-            g.github_cells = cells;
+        if !cells.is_empty() && g.github_users.contains(&gh_user) {
+            g.github_cells_map.insert(gh_user.clone(), cells);
         }
-        g.github_fetched_user = gh_user;
-        g.github_fetched_at = Some(Instant::now());
+        g.github_fetched_at.insert(gh_user, Instant::now());
     }
 }
 
@@ -343,16 +364,15 @@ mod tests {
         net.configure(Some("https://github.com/@torvalds"));
         {
             let mut g = net.shared.0.lock().unwrap();
-            assert!(g.need_github);
-            assert_eq!(g.github_user, "torvalds");
-            g.github_cells = vec![1, 2, 3];
+            assert_eq!(g.github_users, vec!["torvalds".to_string()]);
+            g.github_cells_map.insert("torvalds".into(), vec![1, 2, 3]);
         }
+        assert_eq!(net.github_cells_for("@torvalds"), vec![1, 2, 3]);
         net.configure(Some("   "));
         {
             let g = net.shared.0.lock().unwrap();
-            assert!(!g.need_github);
-            assert!(g.github_user.is_empty());
-            assert!(g.github_cells.is_empty());
+            assert!(g.github_users.is_empty());
+            assert!(g.github_cells_map.is_empty());
         }
     }
 }
