@@ -93,7 +93,8 @@ Designed to stay snappy on low-, mid-, and high-end Windows 10/11 PCs without El
 
 <!-- Add screenshots & GIFs to docs/media/ and replace this note with the gallery grid. -->
 <img width="1917" height="1078" alt="image" src="https://github.com/user-attachments/assets/3344c8d7-a1e4-4cbd-86f2-e67a443072f3" />
-<img width="1917" height="1078" alt="image" src="https://github.com/user-attachments/assets/39d3dc0a-d3f3-4ae1-8658-d0260a0a1155" />
+<img width="1917" height="1078" alt="image" src="https://github.com/user-attachments/assets/846fb3bf-ae84-446b-aa52-2cf346d8c5e3" />
+
 
 
 
